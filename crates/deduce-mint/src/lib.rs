@@ -9,6 +9,7 @@ pub mod config;
 pub mod ledger;
 pub mod node;
 pub mod pricing;
+pub mod treasury;
 pub mod upstream;
 
 use std::sync::Arc;
@@ -18,17 +19,21 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use deduce_protocol::accounting::{self, AccountingError};
-use deduce_protocol::{API_PREFIX, Direction, MintInfo, RedeemRequest, RedeemResponse};
+use deduce_protocol::{
+    API_PREFIX, BuyRequest, BuyResponse, Direction, MintInfo, RedeemRequest, RedeemResponse, units_for_msat,
+};
 use thiserror::Error;
 
 use crate::config::MintConfig;
 use crate::ledger::{Ledger, LedgerError};
+use crate::treasury::{Treasury, TreasuryError};
 use crate::upstream::Upstream;
 
 pub struct AppState {
     pub config: MintConfig,
     pub ledger: Arc<dyn Ledger>,
     pub upstream: Arc<dyn Upstream>,
+    pub treasury: Arc<dyn Treasury>,
 }
 
 #[derive(Debug, Error)]
@@ -43,6 +48,10 @@ pub enum RedeemError {
     Accounting(#[from] AccountingError),
     #[error("upstream error: {0}")]
     Upstream(String),
+    #[error(transparent)]
+    Treasury(#[from] TreasuryError),
+    #[error("payment worth {paid_msat} msat buys no units at {price_msat} msat per unit")]
+    TooSmall { paid_msat: u64, price_msat: u64 },
 }
 
 impl RedeemError {
@@ -51,7 +60,8 @@ impl RedeemError {
             RedeemError::UnknownModel => StatusCode::NOT_FOUND,
             RedeemError::MaxTokens(..) => StatusCode::BAD_REQUEST,
             RedeemError::Ledger(_) | RedeemError::Accounting(_) => StatusCode::PAYMENT_REQUIRED,
-            RedeemError::Upstream(_) => StatusCode::BAD_GATEWAY,
+            RedeemError::Upstream(_) | RedeemError::Treasury(TreasuryError::Redeem(_)) => StatusCode::BAD_GATEWAY,
+            RedeemError::Treasury(_) | RedeemError::TooSmall { .. } => StatusCode::PAYMENT_REQUIRED,
         }
     }
 }
@@ -60,6 +70,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route(&format!("{API_PREFIX}/info"), get(info))
         .route(&format!("{API_PREFIX}/chat"), post(chat))
+        .route(&format!("{API_PREFIX}/buy"), post(buy_handler))
         .with_state(state)
 }
 
@@ -72,6 +83,35 @@ async fn chat(
     Json(req): Json<RedeemRequest>,
 ) -> Result<Json<RedeemResponse>, (StatusCode, String)> {
     redeem(&s, req).await.map(Json).map_err(|e| (e.status(), e.to_string()))
+}
+
+async fn buy_handler(
+    State(s): State<Arc<AppState>>,
+    Json(req): Json<BuyRequest>,
+) -> Result<Json<BuyResponse>, (StatusCode, String)> {
+    buy(&s, req).await.map(Json).map_err(|e| (e.status(), e.to_string()))
+}
+
+/// Sell inference units for ecash from an accepted mint. Everything that
+/// can be checked is checked before the payment is redeemed, so a bad
+/// request does not cost the buyer.
+pub async fn buy(s: &AppState, req: BuyRequest) -> Result<BuyResponse, RedeemError> {
+    let m = s.config.model(&req.model).ok_or(RedeemError::UnknownModel)?;
+    let price_msat = m.terms(req.direction).price_msat;
+    let unit = req.direction.unit_for(&m.model);
+
+    let max_msat = s.treasury.quote_msat(&req.payment_token)?;
+    let max_units = units_for_msat(max_msat, price_msat);
+    if max_units == 0 {
+        return Err(RedeemError::TooSmall { paid_msat: max_msat, price_msat });
+    }
+    s.ledger.check_outputs(&unit, max_units, &req.outputs)?;
+
+    let paid_msat = s.treasury.receive(&req.payment_token).await?;
+    let units = units_for_msat(paid_msat, price_msat);
+    let signatures = s.ledger.sign_change(&unit, units, &req.outputs).await?;
+    tracing::info!(model = %m.model, ?req.direction, units, paid_msat, "sold inference units");
+    Ok(BuyResponse { units, paid_msat, signatures })
 }
 
 /// Pay, proxy, settle. Input is checked against the upstream usage report

@@ -120,6 +120,7 @@ mod tests {
                 name: url.into(),
                 operator: Some(operator.into()),
                 jurisdiction: None,
+                accepted_mints: vec![],
                 offers: vec![ModelOffer {
                     model: ModelId::new("m"),
                     tokenizer: TokenizerRef::UpstreamReported,

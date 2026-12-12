@@ -74,7 +74,12 @@ pub trait Ledger: Send + Sync {
     /// Return reserved proofs to unspent (e.g. the upstream call failed).
     async fn release(&self, r: &Reservation) -> Result<(), LedgerError>;
 
-    /// Sign `amount` units of change in `unit` onto the client's blank outputs.
+    /// Check that blank outputs are unique, in `unit`, and enough to carry
+    /// any amount up to `max_amount`.
+    fn check_outputs(&self, unit: &CurrencyUnit, max_amount: u64, outputs: &[BlindedMessage]) -> Result<(), LedgerError>;
+
+    /// Sign `amount` units in `unit` onto the client's blank outputs, with
+    /// denominations chosen by the mint. Used for change and for purchases.
     async fn sign_change(
         &self,
         unit: &CurrencyUnit,
@@ -104,6 +109,20 @@ impl CdkLedger {
 
 #[async_trait]
 impl Ledger for CdkLedger {
+    fn check_outputs(&self, unit: &CurrencyUnit, max_amount: u64, outputs: &[BlindedMessage]) -> Result<(), LedgerError> {
+        Mint::check_outputs_unique(outputs)?;
+        let out_unit = self.mint.verify_outputs_keyset(outputs)?;
+        if &out_unit != unit {
+            return Err(LedgerError::WrongUnit { got: out_unit.to_string(), expected: unit.to_string() });
+        }
+        // Powers of two: any amount up to max needs at most bit-length outputs.
+        let needed = (u64::BITS - max_amount.leading_zeros()) as usize;
+        if outputs.len() < needed {
+            return Err(LedgerError::NotEnoughOutputs { amount: max_amount, have: outputs.len() });
+        }
+        Ok(())
+    }
+
     async fn reserve(&self, token: &str, unit: &CurrencyUnit) -> Result<Reservation, LedgerError> {
         let token = Token::from_str(token).map_err(|e| LedgerError::Decode(e.to_string()))?;
         let proofs = token
@@ -165,11 +184,7 @@ impl Ledger for CdkLedger {
         if amount == 0 {
             return Ok(Vec::new());
         }
-        Mint::check_outputs_unique(outputs)?;
-        let out_unit = self.mint.verify_outputs_keyset(outputs)?;
-        if &out_unit != unit {
-            return Err(LedgerError::WrongUnit { got: out_unit.to_string(), expected: unit.to_string() });
-        }
+        self.check_outputs(unit, 0, outputs)?;
         let parts = Amount::from(amount)
             .split(&self.denominations(unit)?)
             .map_err(|e| LedgerError::Mint(e.to_string()))?;

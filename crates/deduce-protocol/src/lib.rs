@@ -12,8 +12,8 @@ pub mod api;
 pub mod offer;
 
 pub use accounting::{AccountingError, Settlement};
-pub use api::{ChatMessage, RedeemRequest, RedeemResponse, Role, Usage};
-pub use offer::{Direction, MintInfo, ModelId, ModelOffer, TokenizerRef, UnitTerms};
+pub use api::{BuyRequest, BuyResponse, ChatMessage, RedeemRequest, RedeemResponse, Role, Usage};
+pub use offer::{AcceptedMint, Direction, MintInfo, ModelId, ModelOffer, TokenizerRef, UnitTerms, units_for_msat};
 
 /// Re-exported so client and mint use the same Cashu types.
 pub use cashu;

@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 
-use deduce_protocol::{MintInfo, ModelId, ModelOffer, TokenizerRef, UnitTerms};
+use deduce_protocol::{AcceptedMint, MintInfo, ModelId, ModelOffer, TokenizerRef, UnitTerms};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -15,8 +15,18 @@ pub struct MintConfig {
     /// 64-byte seed the mint's keys derive from; created if missing.
     #[serde(default = "default_seed")]
     pub seed_path: String,
+    /// SQLite file for the wallet holding ecash received from accepted mints.
+    #[serde(default = "default_treasury")]
+    pub treasury_db_path: String,
+    /// Mints whose ecash buys inference units here.
+    #[serde(default)]
+    pub accepted_mints: Vec<AcceptedMint>,
     pub upstream: UpstreamConfig,
     pub models: Vec<ModelConfig>,
+}
+
+fn default_treasury() -> String {
+    "deduce-treasury.sqlite".into()
 }
 
 fn default_db() -> String {
@@ -59,6 +69,7 @@ impl MintConfig {
             name: self.name.clone(),
             operator: self.operator.clone(),
             jurisdiction: self.jurisdiction.clone(),
+            accepted_mints: self.accepted_mints.clone(),
             offers: self
                 .models
                 .iter()

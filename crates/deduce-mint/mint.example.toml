@@ -1,11 +1,17 @@
 # Copy to mint.toml and edit. Start with:
-#   cargo run -p deduce-mint -- mint.toml --dev-fake-payments
+#   cargo run -p deduce-mint -- mint.toml
 listen = "127.0.0.1:3338"
 name = "example node"
 operator = "npub1..."      # stable operator identity, used by clients for diversity
 jurisdiction = "US"
 db_path = "deduce-mint.sqlite"
 seed_path = "deduce-mint.seed"     # keep secret; mint keys derive from it
+treasury_db_path = "deduce-treasury.sqlite"  # wallet for ecash received from accepted mints
+
+# Ecash from these mints buys inference units. Units bought = msat paid / price_msat.
+[[accepted_mints]]
+url = "https://mint.minibits.cash/Bitcoin"
+unit = "sat"
 
 [upstream]
 base_url = "https://openrouter.ai/api/v1"   # any OpenAI-compatible endpoint

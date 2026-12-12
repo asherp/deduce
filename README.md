@@ -23,17 +23,21 @@ together on the phone. Design: `../Private inference design doc.md`.
 
 ## Buying units
 
-`PricedPayment` wraps any msat Lightning backend: a quote for N units of `<model>:in` becomes an
-invoice for N x `price_msat`. Units cannot be melted back to sats. Only the fake Lightning
-backend is wired up so far (`--dev-fake-payments`); a real one (LND, CLN, NWC) plugs in as the
-inner backend.
+A node lists `accepted_mints` in its info: ordinary sat Cashu mints (e.g. ones Routstr providers
+accept). A buyer sends ecash from one of them plus blank outputs to `POST /v1/deduce/buy`; the
+node swaps the ecash into its own wallet at that mint (so it can't be spent twice), then signs
+floor(msat / price_msat) units of `<model>:in` or `<model>:out` onto the outputs. Everything
+checkable (mint listed, unit, outputs) is checked before the ecash is redeemed.
+
+Lightning is a later option: `PricedPayment` wraps any msat Lightning backend for NUT-04 quotes
+(N units -> invoice for N x `price_msat`); only a fake backend is wired (`--dev-fake-lightning`).
 
 ## Status
 
-Working and tested end to end (`crates/deduce-mint/tests/round_trip.rs`): buy units, pay a
-request, proxy, settle, receive blinded change, spend the change, double-spend rejection,
+Working and tested end to end (`crates/deduce-mint/tests/round_trip.rs`): buy units with
+ecash from an accepted mint (and refuse ecash from unlisted mints), pay a request, proxy, settle, receive blinded change, spend the change, double-spend rejection,
 tokens returned when upstream fails, answer withheld when input is underpaid.
-Not yet: a real Lightning backend, pre-call input counting with the model's tokenizer (the mint
+Not yet: pre-call input counting with the model's tokenizer (the mint
 checks against upstream usage), and wiring the wallet to the planner and router.
 Known privacy gaps: `prepare_send` may swap right before a request (timing link on the same
 circuit); input has no change, so clients must count input exactly.
@@ -46,7 +50,7 @@ Needs `protoc` (CDK's signatory builds gRPC stubs): `apt install protobuf-compil
 cargo test --workspace
 cargo check -p deduce-core --features llama   # builds llama.cpp, needs cmake + clang
 cp crates/deduce-mint/mint.example.toml mint.toml
-UPSTREAM_API_KEY=... cargo run -p deduce-mint -- mint.toml --dev-fake-payments
+UPSTREAM_API_KEY=... cargo run -p deduce-mint -- mint.toml
 ```
 
 ## Android (Pixel 10)

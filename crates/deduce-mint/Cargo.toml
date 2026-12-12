@@ -17,14 +17,15 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 toml.workspace = true
 async-trait = "0.1"
-cdk = { version = "0.18.8", default-features = false, features = ["mint"] }
-cdk-common = { version = "0.18.8", features = ["mint"] }
-cdk-sqlite = { version = "0.18.8", default-features = false, features = ["mint"] }
+cdk = { version = "0.18.8", default-features = false, features = ["mint", "wallet"] }
+cdk-common = { version = "0.18.8", features = ["mint", "wallet"] }
+cdk-sqlite = { version = "0.18.8", default-features = false, features = ["mint", "wallet"] }
 cdk-axum = "0.18.8"
 cdk-fake-wallet = "0.18.8"
 rand.workspace = true
 
 [dev-dependencies]
+cdk = { version = "0.18.8", default-features = false, features = ["mint", "wallet"] }
 deduce-core.workspace = true
 deduce-wallet = { path = "../deduce-wallet" }
 cdk-sqlite = { version = "0.18.8", features = ["mint", "wallet"] }

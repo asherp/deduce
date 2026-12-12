@@ -3,7 +3,7 @@
 use cashu::nuts::{BlindSignature, BlindedMessage};
 use serde::{Deserialize, Serialize};
 
-use crate::offer::ModelId;
+use crate::offer::{Direction, ModelId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -54,4 +54,27 @@ pub struct RedeemResponse {
     /// Blind signatures on `change_outputs` totalling `change_amount`.
     #[serde(default)]
     pub change: Vec<BlindSignature>,
+}
+
+/// Body of `POST /v1/deduce/buy`: pay with ecash from an accepted mint,
+/// receive inference units blind-signed onto the client's blank outputs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuyRequest {
+    pub model: ModelId,
+    pub direction: Direction,
+    /// Encoded Cashu token from one of the mint's accepted mints.
+    pub payment_token: String,
+    /// Blank outputs in the bought unit's keyset. The mint picks the
+    /// denominations. Send enough for the largest amount the payment could buy.
+    pub outputs: Vec<BlindedMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuyResponse {
+    /// Units issued.
+    pub units: u64,
+    /// What the payment was worth after the accepted mint's fees.
+    pub paid_msat: u64,
+    /// Blind signatures on the first `signatures.len()` outputs.
+    pub signatures: Vec<BlindSignature>,
 }

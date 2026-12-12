@@ -6,6 +6,7 @@
 //! own tokens and blank outputs; unused output units come back as blinded
 //! change and go straight into the local store, with no extra round trip.
 
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use cdk_common::dhke::construct_proofs;
 use deduce_core::transport::Transport;
 use deduce_protocol::accounting::units_for;
 use deduce_protocol::{
-    API_PREFIX, ChatMessage, Direction, MintInfo, ModelId, ModelOffer, RedeemRequest, RedeemResponse,
+    API_PREFIX, BuyRequest, BuyResponse, ChatMessage, Direction, MintInfo, ModelId, ModelOffer, RedeemRequest, RedeemResponse,
 };
 use thiserror::Error;
 
@@ -87,6 +88,11 @@ impl ModelAccount {
         Ok(Self { mint_url: base.to_string(), offer, input, output, http })
     }
 
+    #[doc(hidden)]
+    pub fn wallet_for_tests(&self, dir: Direction) -> &Wallet {
+        self.wallet(dir)
+    }
+
     fn wallet(&self, dir: Direction) -> &Wallet {
         match dir {
             Direction::Input => &self.input,
@@ -107,6 +113,30 @@ impl ModelAccount {
             .wait_and_mint_quote(quote, Default::default(), Default::default(), timeout)
             .await?;
         Ok(proofs.iter().map(|p| u64::from(p.amount)).sum())
+    }
+
+    /// Buy units with an ecash token from one of the mint's accepted mints
+    /// (see `MintInfo::accepted_mints`). Returns units received.
+    pub async fn buy_with_ecash(&self, dir: Direction, payment_token: &str) -> Result<u64, WalletError> {
+        let token = cdk::nuts::Token::from_str(payment_token).map_err(cdk::Error::from)?;
+        let sat = u64::from(token.value().map_err(cdk::Error::from)?);
+        let max_units = deduce_protocol::units_for_msat(sat * 1000, self.offer.terms(dir).price_msat);
+        let wallet = self.wallet(dir);
+        let keyset = wallet.active_keyset().await?;
+        // One blank per bit of the largest possible purchase.
+        let blanks = PreMintSecrets::blank(keyset.id, Amount::from(max_units.max(2) * 2 - 1)).map_err(cdk::Error::from)?;
+        let req = BuyRequest {
+            model: self.offer.model.clone(),
+            direction: dir,
+            payment_token: payment_token.to_string(),
+            outputs: blanks.blinded_messages(),
+        };
+        let r = self.http.post(format!("{}{API_PREFIX}/buy", self.mint_url)).json(&req).send().await?;
+        if !r.status().is_success() {
+            return Err(WalletError::Refused { status: r.status().as_u16(), body: r.text().await.unwrap_or_default() });
+        }
+        let resp: BuyResponse = r.json().await?;
+        self.store_signed(wallet, &resp.signatures, resp.units, &blanks, &keyset.keys).await
     }
 
     pub async fn balance(&self, dir: Direction) -> Result<u64, WalletError> {
@@ -162,36 +192,39 @@ impl ModelAccount {
             }
         };
 
-        let change_received = self.store_change(&resp, &blanks, &keyset.keys).await?;
+        let change_received = self.store_signed(&self.output, &resp.change, resp.change_amount, &blanks, &keyset.keys).await?;
         Ok(Answer { content: resp.content, usage: resp.usage, input_paid: input_units, output_paid: output_units, change_received })
     }
 
-    async fn store_change(
+    /// Unblind signatures on blank outputs and add the proofs to `wallet`.
+    async fn store_signed(
         &self,
-        resp: &RedeemResponse,
+        wallet: &Wallet,
+        sigs: &[cdk::nuts::BlindSignature],
+        announced: u64,
         blanks: &PreMintSecrets,
         keys: &cdk::nuts::Keys,
     ) -> Result<u64, WalletError> {
-        if resp.change.is_empty() {
+        if sigs.is_empty() {
             return Ok(0);
         }
-        let n = resp.change.len();
+        let n = sigs.len();
         if n > blanks.secrets.len() {
             return Err(WalletError::BadChange(format!("{n} signatures for {} outputs", blanks.secrets.len())));
         }
-        let proofs = construct_proofs(resp.change.clone(), blanks.rs()[..n].to_vec(), blanks.secrets()[..n].to_vec(), keys)
+        let proofs = construct_proofs(sigs.to_vec(), blanks.rs()[..n].to_vec(), blanks.secrets()[..n].to_vec(), keys)
             .map_err(|e| WalletError::BadChange(e.to_string()))?;
         let total: u64 = proofs.iter().map(|p| u64::from(p.amount)).sum();
-        if total != resp.change_amount {
-            return Err(WalletError::BadChange(format!("signed {total}, announced {}", resp.change_amount)));
+        if total != announced {
+            return Err(WalletError::BadChange(format!("signed {total}, announced {announced}")));
         }
-        let unit = self.output.unit.clone();
+        let unit = wallet.unit.clone();
         let infos = proofs
             .into_iter()
-            .map(|p| ProofInfo::new(p, self.output.mint_url.clone(), State::Unspent, unit.clone()))
+            .map(|p| ProofInfo::new(p, wallet.mint_url.clone(), State::Unspent, unit.clone()))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| WalletError::BadChange(e.to_string()))?;
-        self.output.localstore.update_proofs(infos, vec![]).await.map_err(|e| WalletError::BadChange(e.to_string()))?;
+        wallet.localstore.update_proofs(infos, vec![]).await.map_err(|e| WalletError::BadChange(e.to_string()))?;
         Ok(total)
     }
 }

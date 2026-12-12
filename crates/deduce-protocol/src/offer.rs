@@ -109,6 +109,28 @@ pub struct MintInfo {
     /// Self-reported jurisdiction, ISO 3166 code.
     pub jurisdiction: Option<String>,
     pub offers: Vec<ModelOffer>,
+    /// Other Cashu mints whose ecash this mint takes as payment for
+    /// inference units (e.g. the sat mints Routstr providers accept).
+    #[serde(default)]
+    pub accepted_mints: Vec<AcceptedMint>,
+}
+
+/// A mint whose ecash buys inference units here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedMint {
+    pub url: String,
+    /// Unit of that mint's ecash. Only `sat` is supported for now.
+    #[serde(default = "sat")]
+    pub unit: String,
+}
+
+fn sat() -> String {
+    "sat".into()
+}
+
+/// Units bought for `paid_msat`, rounding down. The remainder is the mint's.
+pub fn units_for_msat(paid_msat: u64, price_msat: u64) -> u64 {
+    paid_msat.checked_div(price_msat).unwrap_or(0)
 }
 
 impl MintInfo {
