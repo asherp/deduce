@@ -6,8 +6,8 @@
 //!    second pass looking for leftovers.
 //! 3. [`route`] picks a mint per fragment, keeps fragments on separate
 //!    operators, and randomizes order and timing.
-//! 4. [`wallet`] pays each fragment with blinded tokens from that mint;
-//!    [`transport`] sends it over Tor or a relay.
+//! 4. The `deduce-wallet` crate pays each fragment with blinded tokens from
+//!    that mint and sends it as [`transport`] says (Tor or a relay).
 //! 5. [`planner`] maps placeholders back and stitches the final answer.
 
 pub mod fragment;
@@ -15,7 +15,6 @@ pub mod planner;
 pub mod route;
 pub mod scrub;
 pub mod transport;
-pub mod wallet;
 
 #[cfg(feature = "llama")]
 pub mod llama;

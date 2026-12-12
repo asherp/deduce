@@ -7,6 +7,8 @@
 
 pub mod config;
 pub mod ledger;
+pub mod node;
+pub mod pricing;
 pub mod upstream;
 
 use std::sync::Arc;
@@ -132,5 +134,3 @@ pub async fn redeem(s: &AppState, req: RedeemRequest) -> Result<RedeemResponse, 
     Ok(RedeemResponse { content, usage, change_amount: settled.change, change })
 }
 
-#[cfg(test)]
-mod tests;

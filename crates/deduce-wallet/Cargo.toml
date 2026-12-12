@@ -1,0 +1,15 @@
+[package]
+name = "deduce-wallet"
+description = "Client wallet: buys inference units from a mint, pays for fragments, keeps blinded change"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+deduce-protocol.workspace = true
+deduce-core.workspace = true
+cdk = { version = "0.18.8", default-features = false, features = ["wallet"] }
+cdk-common = { version = "0.18.8", features = ["wallet"] }
+reqwest = { workspace = true, features = ["socks"] }
+serde_json.workspace = true
+thiserror.workspace = true

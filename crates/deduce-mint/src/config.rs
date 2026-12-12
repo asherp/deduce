@@ -9,8 +9,22 @@ pub struct MintConfig {
     pub name: String,
     pub operator: Option<String>,
     pub jurisdiction: Option<String>,
+    /// SQLite file for the mint's keysets, quotes, and spent proofs.
+    #[serde(default = "default_db")]
+    pub db_path: String,
+    /// 64-byte seed the mint's keys derive from; created if missing.
+    #[serde(default = "default_seed")]
+    pub seed_path: String,
     pub upstream: UpstreamConfig,
     pub models: Vec<ModelConfig>,
+}
+
+fn default_db() -> String {
+    "deduce-mint.sqlite".into()
+}
+
+fn default_seed() -> String {
+    "deduce-mint.seed".into()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -28,6 +42,15 @@ pub struct ModelConfig {
     pub tokenizer: TokenizerRef,
     pub input: UnitTerms,
     pub output: UnitTerms,
+}
+
+impl ModelConfig {
+    pub fn terms(&self, dir: deduce_protocol::Direction) -> &UnitTerms {
+        match dir {
+            deduce_protocol::Direction::Input => &self.input,
+            deduce_protocol::Direction::Output => &self.output,
+        }
+    }
 }
 
 impl MintConfig {

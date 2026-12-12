@@ -1,3 +1,5 @@
 /target
 *.gguf
 mint.toml
+*.sqlite*
+*.seed
