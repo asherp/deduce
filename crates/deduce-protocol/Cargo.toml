@@ -1,0 +1,12 @@
+[package]
+name = "deduce-protocol"
+description = "Wire types and token accounting shared by the deduce client and mints"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cashu.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

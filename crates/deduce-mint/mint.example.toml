@@ -1,0 +1,18 @@
+# Copy to mint.toml and edit. Start with:
+#   cargo run -p deduce-mint -- mint.toml
+listen = "127.0.0.1:3338"
+name = "example node"
+operator = "npub1..."      # stable operator identity, used by clients for diversity
+jurisdiction = "US"
+
+[upstream]
+base_url = "https://openrouter.ai/api/v1"   # any OpenAI-compatible endpoint
+api_key_env = "UPSTREAM_API_KEY"
+
+[[models]]
+model = "qwen3-32b"                      # name clients see; lowercase
+upstream_model = "qwen/qwen3-32b"        # name sent upstream
+max_output_tokens = 4096
+tokenizer = { kind = "hugging_face", repo = "Qwen/Qwen3-32B" }
+input = { tokens_per_unit = 100, price_msat = 8 }
+output = { tokens_per_unit = 100, price_msat = 30 }

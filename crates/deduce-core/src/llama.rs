@@ -1,0 +1,71 @@
+//! [`LocalModel`] backed by llama.cpp, loading a GGUF file
+//! (e.g. Gemma 3 4B or Qwen3 4B, Q4_K_M).
+
+use std::num::NonZeroU32;
+use std::path::Path;
+
+use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::llama_backend::LlamaBackend;
+use llama_cpp_2::llama_batch::LlamaBatch;
+use llama_cpp_2::model::params::LlamaModelParams;
+use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
+use llama_cpp_2::sampling::LlamaSampler;
+
+use crate::planner::LocalModel;
+
+pub struct LlamaLocalModel {
+    backend: LlamaBackend,
+    model: LlamaModel,
+    n_ctx: u32,
+}
+
+impl LlamaLocalModel {
+    pub fn load(path: impl AsRef<Path>, n_ctx: u32) -> Result<Self, String> {
+        let backend = LlamaBackend::init().map_err(|e| e.to_string())?;
+        let model = LlamaModel::load_from_file(&backend, path, &LlamaModelParams::default())
+            .map_err(|e| e.to_string())?;
+        Ok(Self { backend, model, n_ctx })
+    }
+
+    /// Wrap a user prompt in the model's own chat template.
+    fn templated(&self, prompt: &str) -> Result<String, String> {
+        let tmpl = self.model.chat_template(None).map_err(|e| e.to_string())?;
+        let msg = LlamaChatMessage::new("user".into(), prompt.into()).map_err(|e| e.to_string())?;
+        self.model.apply_chat_template(&tmpl, &[msg], true).map_err(|e| e.to_string())
+    }
+}
+
+impl LocalModel for LlamaLocalModel {
+    fn complete(&self, prompt: &str, max_tokens: u32) -> Result<String, String> {
+        let text = self.templated(prompt)?;
+        let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(self.n_ctx));
+        let mut ctx = self.model.new_context(&self.backend, params).map_err(|e| e.to_string())?;
+        let vocab = self.model.vocab();
+
+        let tokens = vocab.tokenize(text.as_bytes(), false, true);
+        if tokens.len() + max_tokens as usize > self.n_ctx as usize {
+            return Err(format!("prompt of {} tokens plus {max_tokens} output exceeds context", tokens.len()));
+        }
+        let mut batch = LlamaBatch::new(self.n_ctx as usize, 1);
+        batch.add_sequence(&tokens, 0, false).map_err(|e| e.to_string())?;
+        ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+
+        // Greedy keeps JSON plans deterministic.
+        let mut sampler = LlamaSampler::greedy();
+        let mut out = Vec::new();
+        let mut pos = tokens.len() as i32;
+        for _ in 0..max_tokens {
+            let tok = sampler.sample(&ctx, batch.n_tokens() - 1);
+            sampler.accept(tok);
+            if vocab.is_eog(tok) {
+                break;
+            }
+            out.push(tok);
+            batch.clear();
+            batch.add(tok, pos, &[0], true).map_err(|e| e.to_string())?;
+            pos += 1;
+            ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+        }
+        String::from_utf8(vocab.detokenize(&out, true, false)).map_err(|e| e.to_string())
+    }
+}
