@@ -9,7 +9,11 @@
 //! 4. The `deduce-wallet` crate pays each fragment with blinded tokens from
 //!    that mint and sends it as [`transport`] says (Tor or a relay).
 //! 5. [`planner`] maps placeholders back and stitches the final answer.
+//!
+//! [`audit`] checks a plan against ground-truth secrets and runs the
+//! "can a stranger rebuild the query?" test.
 
+pub mod audit;
 pub mod fragment;
 pub mod planner;
 pub mod route;

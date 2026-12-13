@@ -68,15 +68,46 @@ impl PlaceholderMap {
         p
     }
 
-    /// Replace every entity in `text`. Longer entities go first so that
-    /// "Ann Lee" is not split by a separate "Ann".
+    /// Replace every entity in `text`, in one left-to-right pass.
+    ///
+    /// - Longer entities win at each position, so "Ann Lee" is not split by
+    ///   a separate "Ann".
+    /// - Matching ignores ASCII case, so "tulsa" is caught when the model
+    ///   listed "Tulsa"; the placeholder restores the listed spelling.
+    /// - Placeholders already written are never rescanned, so an entity
+    ///   such as "1" cannot corrupt `[PERSON_1]`.
     pub fn scrub(&mut self, text: &str, entities: &[Entity]) -> String {
-        let mut sorted: Vec<&Entity> = entities.iter().filter(|e| !e.text.is_empty()).collect();
+        let mut sorted: Vec<&Entity> = entities
+            .iter()
+            .filter(|e| !e.text.trim().is_empty())
+            .collect();
         sorted.sort_by_key(|e| std::cmp::Reverse(e.text.len()));
-        let mut out = text.to_owned();
-        for e in sorted {
-            let p = self.placeholder(e);
-            out = out.replace(&e.text, &p);
+        // Assign placeholders in the order entities were listed, so numbering
+        // does not depend on where they first appear in a fragment.
+        for e in entities.iter().filter(|e| !e.text.trim().is_empty()) {
+            self.placeholder(e);
+        }
+
+        let bytes = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut i = 0;
+        'scan: while i < bytes.len() {
+            if text.is_char_boundary(i) {
+                for e in &sorted {
+                    let n = e.text.len();
+                    if i + n <= bytes.len()
+                        && text.is_char_boundary(i + n)
+                        && bytes[i..i + n].eq_ignore_ascii_case(e.text.as_bytes())
+                    {
+                        out.push_str(&self.placeholder(e));
+                        i += n;
+                        continue 'scan;
+                    }
+                }
+            }
+            let ch = text[i..].chars().next().expect("i is a char boundary here");
+            out.push(ch);
+            i += ch.len_utf8();
         }
         out
     }
@@ -114,17 +145,27 @@ mod tests {
     use super::*;
 
     fn ent(text: &str, kind: EntityKind) -> Entity {
-        Entity { text: text.into(), kind }
+        Entity {
+            text: text.into(),
+            kind,
+        }
     }
 
     #[test]
     fn scrub_and_restore_round_trip() {
         let mut m = PlaceholderMap::new();
-        let ents = [ent("Ann Lee", EntityKind::Person), ent("Ann", EntityKind::Person), ent("Tulsa", EntityKind::Place)];
+        let ents = [
+            ent("Ann Lee", EntityKind::Person),
+            ent("Ann", EntityKind::Person),
+            ent("Tulsa", EntityKind::Place),
+        ];
         let s = m.scrub("Ann Lee moved to Tulsa. Ann likes it.", &ents);
         assert_eq!(s, "[PERSON_1] moved to [PLACE_1]. [PERSON_2] likes it.");
         assert!(m.leftovers(&s).is_empty());
-        assert_eq!(m.restore("Say hi to [PERSON_1] in [PLACE_1]"), "Say hi to Ann Lee in Tulsa");
+        assert_eq!(
+            m.restore("Say hi to [PERSON_1] in [PLACE_1]"),
+            "Say hi to Ann Lee in Tulsa"
+        );
     }
 
     #[test]
@@ -140,5 +181,62 @@ mod tests {
         let mut m = PlaceholderMap::new();
         m.scrub("Tulsa", &[ent("Tulsa", EntityKind::Place)]);
         assert_eq!(m.leftovers("weather in TULSA"), vec!["Tulsa".to_string()]);
+    }
+
+    #[test]
+    fn short_entities_do_not_corrupt_placeholders() {
+        let mut m = PlaceholderMap::new();
+        let ents = [
+            ent("Ann", EntityKind::Person),
+            ent("1", EntityKind::Number),
+            ent("2", EntityKind::Number),
+        ];
+        let s = m.scrub("Ann took 1 pill, then 2.", &ents);
+        assert_eq!(s, "[PERSON_1] took [NUMBER_1] pill, then [NUMBER_2].");
+        assert_eq!(m.restore(&s), "Ann took 1 pill, then 2.");
+    }
+
+    #[test]
+    fn scrub_ignores_ascii_case() {
+        let mut m = PlaceholderMap::new();
+        let s = m.scrub(
+            "flights to TULSA or tulsa",
+            &[ent("Tulsa", EntityKind::Place)],
+        );
+        assert_eq!(s, "flights to [PLACE_1] or [PLACE_1]");
+        assert_eq!(m.restore(&s), "flights to Tulsa or Tulsa");
+    }
+
+    #[test]
+    fn scrub_handles_multibyte_text() {
+        let mut m = PlaceholderMap::new();
+        let s = m.scrub(
+            "Zoë lives in Zürich — près de Zoë",
+            &[
+                ent("Zoë", EntityKind::Person),
+                ent("Zürich", EntityKind::Place),
+            ],
+        );
+        assert_eq!(s, "[PERSON_1] lives in [PLACE_1] — près de [PERSON_1]");
+    }
+
+    #[test]
+    fn numbering_follows_listing_order() {
+        let mut m = PlaceholderMap::new();
+        let ents = [ent("Bo", EntityKind::Person), ent("Al", EntityKind::Person)];
+        assert_eq!(m.scrub("Al met Bo", &ents), "[PERSON_2] met [PERSON_1]");
+    }
+
+    #[test]
+    fn blank_entities_are_ignored() {
+        let mut m = PlaceholderMap::new();
+        assert_eq!(
+            m.scrub(
+                "a b",
+                &[ent(" ", EntityKind::Other), ent("", EntityKind::Other)]
+            ),
+            "a b"
+        );
+        assert!(m.is_empty());
     }
 }

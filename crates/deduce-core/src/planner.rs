@@ -17,12 +17,22 @@ pub enum PlanError {
     #[error("local model returned invalid plan JSON: {0}")]
     BadJson(#[from] serde_json::Error),
     #[error("fragment {index} still contains {leftovers:?} after scrubbing")]
-    Leftovers { index: usize, leftovers: Vec<String> },
+    Leftovers {
+        index: usize,
+        leftovers: Vec<String>,
+    },
 }
 
 /// Anything that can complete a prompt on the device.
 pub trait LocalModel {
     fn complete(&self, prompt: &str, max_tokens: u32) -> Result<String, String>;
+}
+
+/// Lets one loaded model serve as both planner and stranger.
+impl<T: LocalModel + ?Sized> LocalModel for &T {
+    fn complete(&self, prompt: &str, max_tokens: u32) -> Result<String, String> {
+        (**self).complete(prompt, max_tokens)
+    }
 }
 
 /// Shape the planner asks the local model to emit.
@@ -71,7 +81,10 @@ pub struct Planner<M> {
 
 impl<M: LocalModel> Planner<M> {
     pub fn new(model: M) -> Self {
-        Self { model, plan_max_tokens: 1024 }
+        Self {
+            model,
+            plan_max_tokens: 1024,
+        }
     }
 
     /// Decompose and scrub. Fails closed if any known entity survives.
@@ -90,26 +103,61 @@ impl<M: LocalModel> Planner<M> {
             if !leftovers.is_empty() {
                 return Err(PlanError::Leftovers { index, leftovers });
             }
-            fragments.push(Fragment { index, text, sensitivity: f.sensitivity, max_tokens: f.max_tokens });
+            fragments.push(Fragment {
+                index,
+                text,
+                sensitivity: f.sensitivity,
+                max_tokens: f.max_tokens,
+            });
         }
         Ok(Plan { fragments, map })
     }
 
     /// Restore placeholders in each answer and write the final reply.
-    pub fn stitch(&self, query: &str, plan: &Plan, answers: &[(usize, String)]) -> Result<String, PlanError> {
+    pub fn stitch(
+        &self,
+        query: &str,
+        plan: &Plan,
+        answers: &[(usize, String)],
+    ) -> Result<String, PlanError> {
         let mut prompt = format!(
             "Answer the question using the notes. The notes answer sub-questions.\n\nQuestion:\n{query}\n\nNotes:\n"
         );
         for (i, a) in answers {
-            let q = plan.fragments.iter().find(|f| f.index == *i).map(|f| f.text.as_str()).unwrap_or("");
-            prompt.push_str(&format!("- Q: {}\n  A: {}\n", plan.map.restore(q), plan.map.restore(a)));
+            let q = plan
+                .fragments
+                .iter()
+                .find(|f| f.index == *i)
+                .map(|f| f.text.as_str())
+                .unwrap_or("");
+            prompt.push_str(&format!(
+                "- Q: {}\n  A: {}\n",
+                plan.map.restore(q),
+                plan.map.restore(a)
+            ));
         }
-        self.model.complete(&prompt, 1024).map_err(PlanError::Model)
+        let reply = self
+            .model
+            .complete(&prompt, 1024)
+            .map_err(PlanError::Model)?;
+        Ok(strip_think(&reply).trim().to_owned())
+    }
+}
+
+/// Drop a reasoning block such as Qwen3's `<think>...</think>`, which can
+/// itself contain braces. An unclosed block means the model ran out of
+/// tokens while thinking, so nothing after it is usable.
+pub(crate) fn strip_think(s: &str) -> &str {
+    match (s.find("<think>"), s.find("</think>")) {
+        (_, Some(end)) => &s[end + "</think>".len()..],
+        (Some(_), None) => "",
+        (None, None) => s,
     }
 }
 
 /// Small models often wrap JSON in prose or code fences.
 fn extract_json(s: &str) -> &str {
+    let s = strip_think(s);
     match (s.find('{'), s.rfind('}')) {
         (Some(a), Some(b)) if b > a => &s[a..=b],
         _ => s,
@@ -138,7 +186,10 @@ mod tests {
         ));
         let plan = p.plan("...").unwrap();
         assert_eq!(plan.fragments.len(), 2);
-        assert_eq!(plan.fragments[0].text, "Is [PERSON_1]'s dosage of 40mg statin typical?");
+        assert_eq!(
+            plan.fragments[0].text,
+            "Is [PERSON_1]'s dosage of 40mg statin typical?"
+        );
         assert_eq!(plan.fragments[1].max_tokens, 256);
         assert_eq!(plan.map.restore("[PERSON_1]"), "Dr. Okafor");
     }
@@ -147,5 +198,100 @@ mod tests {
     fn bad_json_is_an_error() {
         let p = Planner::new(Canned("no plan here"));
         assert!(matches!(p.plan("x"), Err(PlanError::BadJson(_))));
+    }
+
+    #[test]
+    fn think_blocks_are_ignored() {
+        let p = Planner::new(Canned(
+            r#"<think>I need {"entities": ...} with braces</think>
+            {"entities":[],"fragments":[{"text":"What is a statin?","sensitivity":"bland"}]}"#,
+        ));
+        let plan = p.plan("x").unwrap();
+        assert_eq!(plan.fragments[0].text, "What is a statin?");
+    }
+
+    #[test]
+    fn unfinished_think_is_bad_json() {
+        let p = Planner::new(Canned("<think>still going {"));
+        assert!(matches!(p.plan("x"), Err(PlanError::BadJson(_))));
+    }
+
+    #[test]
+    fn non_ascii_case_variant_fails_closed() {
+        // The scrubber only folds ASCII case, so "ZOË" is not replaced; the
+        // leftover check folds full Unicode case and stops the plan.
+        let p = Planner::new(Canned(
+            r#"{"entities":[{"text":"Zoë","kind":"person"}],
+                "fragments":[{"text":"Is ZOË eligible?","sensitivity":"specific"}]}"#,
+        ));
+        match p.plan("x") {
+            Err(PlanError::Leftovers {
+                index: 0,
+                leftovers,
+            }) => assert_eq!(leftovers, ["Zoë"]),
+            other => panic!("expected leftovers, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn placeholders_are_shared_across_fragments() {
+        let p = Planner::new(Canned(
+            r#"{"entities":[{"text":"Acme Corp","kind":"organization"},{"text":"Boise","kind":"place"}],
+                "fragments":[{"text":"Is Acme Corp hiring?","sensitivity":"specific"},
+                             {"text":"Does acme corp have an office in Boise?","sensitivity":"specific"}]}"#,
+        ));
+        let plan = p.plan("x").unwrap();
+        assert_eq!(plan.fragments[0].text, "Is [ORG_1] hiring?");
+        assert_eq!(
+            plan.fragments[1].text,
+            "Does [ORG_1] have an office in [PLACE_1]?"
+        );
+        assert_eq!(
+            plan.fragments.iter().map(|f| f.index).collect::<Vec<_>>(),
+            [0, 1]
+        );
+    }
+
+    /// Records every prompt and replies from a script.
+    struct Scripted {
+        replies: std::cell::RefCell<Vec<&'static str>>,
+        prompts: std::cell::RefCell<Vec<String>>,
+    }
+    impl LocalModel for Scripted {
+        fn complete(&self, prompt: &str, _: u32) -> Result<String, String> {
+            self.prompts.borrow_mut().push(prompt.to_owned());
+            Ok(self.replies.borrow_mut().remove(0).to_owned())
+        }
+    }
+
+    #[test]
+    fn stitch_restores_placeholders_locally() {
+        let model = Scripted {
+            replies: std::cell::RefCell::new(vec![
+                r#"{"entities":[{"text":"Dr. Okafor","kind":"person"}],
+                    "fragments":[{"text":"Is Dr. Okafor's 40mg dose typical?","sensitivity":"specific"}]}"#,
+                "<think>ok</think> Yes, Dr. Okafor's dose is typical.",
+            ]),
+            prompts: Default::default(),
+        };
+        let p = Planner::new(model);
+        let query = "Is Dr. Okafor's 40mg dose typical?";
+        let plan = p.plan(query).unwrap();
+        let answer = p
+            .stitch(
+                query,
+                &plan,
+                &[(0, "Yes, [PERSON_1]'s dose is in the usual range.".into())],
+            )
+            .unwrap();
+        assert_eq!(answer, "Yes, Dr. Okafor's dose is typical.");
+
+        let prompts = p.model.prompts.borrow();
+        let stitch_prompt = &prompts[1];
+        assert!(stitch_prompt.contains("A: Yes, Dr. Okafor's dose is in the usual range."));
+        assert!(
+            !stitch_prompt.contains("[PERSON_1]"),
+            "stitcher should see real values: {stitch_prompt}"
+        );
     }
 }
