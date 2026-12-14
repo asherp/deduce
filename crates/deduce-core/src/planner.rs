@@ -26,12 +26,33 @@ pub enum PlanError {
 /// Anything that can complete a prompt on the device.
 pub trait LocalModel {
     fn complete(&self, prompt: &str, max_tokens: u32) -> Result<String, String>;
+
+    /// Like [`complete`](Self::complete), but the output must match a GBNF
+    /// grammar. Models that cannot constrain sampling ignore the grammar;
+    /// callers still parse and check the output.
+    fn complete_with_grammar(
+        &self,
+        prompt: &str,
+        max_tokens: u32,
+        grammar: &str,
+    ) -> Result<String, String> {
+        let _ = grammar;
+        self.complete(prompt, max_tokens)
+    }
 }
 
 /// Lets one loaded model serve as both planner and stranger.
 impl<T: LocalModel + ?Sized> LocalModel for &T {
     fn complete(&self, prompt: &str, max_tokens: u32) -> Result<String, String> {
         (**self).complete(prompt, max_tokens)
+    }
+    fn complete_with_grammar(
+        &self,
+        prompt: &str,
+        max_tokens: u32,
+        grammar: &str,
+    ) -> Result<String, String> {
+        (**self).complete_with_grammar(prompt, max_tokens, grammar)
     }
 }
 
@@ -63,15 +84,29 @@ pub struct Plan {
 
 const PLAN_PROMPT: &str = r#"You split a private question into smaller questions that can each be sent to a stranger.
 Rules:
-- List every name, place, organization, date, number, and identifier in "entities".
+- List every name, place, organization, date, number, and identifier in "entities". Each "kind" is one of: person, place, organization, date, number, identifier, other.
 - Each fragment must make sense alone and must not reveal why it is asked.
 - Prefer general questions whose answers you can combine yourself.
-- Mark a fragment "local_only" if it cannot be made safe, "specific" if it still carries something real, else "bland".
-Reply with JSON only:
-{"entities":[{"text":"...","kind":"person|place|organization|date|number|identifier|other"}],
- "fragments":[{"text":"...","sensitivity":"bland|specific|local_only","max_tokens":512}]}
+- Each "sensitivity" is one of: "local_only" if the fragment cannot be made safe, "specific" if it still carries something real, else "bland".
+Reply with JSON only, shaped like this example:
+{"entities":[{"text":"Ann Lee","kind":"person"},{"text":"Boise","kind":"place"}],
+ "fragments":[{"text":"What rights do renters have when a landlord keeps a deposit?","sensitivity":"bland","max_tokens":512}]}
 
 Question:
+"#;
+
+/// GBNF for the plan JSON. Small models otherwise write keys without
+/// quotes, drop colons, or repeat list items until they run out of tokens
+/// (all seen with Gemma 3 4B). Lists are bounded for the same reason.
+pub const PLAN_GRAMMAR: &str = r#"
+root ::= "{" ws "\"entities\":" ws "[" ws ( entity ( ws "," ws entity ){0,19} )? ws "]" ws "," ws "\"fragments\":" ws "[" ws fragment ( ws "," ws fragment ){0,7} ws "]" ws "}"
+entity ::= "{" ws "\"text\":" ws str ws "," ws "\"kind\":" ws kind ws "}"
+kind ::= "\"person\"" | "\"place\"" | "\"organization\"" | "\"date\"" | "\"number\"" | "\"identifier\"" | "\"other\""
+fragment ::= "{" ws "\"text\":" ws str ws "," ws "\"sensitivity\":" ws sens ws "," ws "\"max_tokens\":" ws num ws "}"
+sens ::= "\"bland\"" | "\"specific\"" | "\"local_only\""
+num ::= [1-9] [0-9]{0,3}
+str ::= "\"" ( [^"\\\x00-\x1F] | "\\" ["\\/bfnrt] )+ "\""
+ws ::= [ \t\n]{0,2}
 "#;
 
 pub struct Planner<M> {
@@ -91,7 +126,11 @@ impl<M: LocalModel> Planner<M> {
     pub fn plan(&self, query: &str) -> Result<Plan, PlanError> {
         let raw = self
             .model
-            .complete(&format!("{PLAN_PROMPT}{query}"), self.plan_max_tokens)
+            .complete_with_grammar(
+                &format!("{PLAN_PROMPT}{query}"),
+                self.plan_max_tokens,
+                PLAN_GRAMMAR,
+            )
             .map_err(PlanError::Model)?;
         let raw: RawPlan = serde_json::from_str(extract_json(&raw))?;
 
@@ -192,6 +231,17 @@ mod tests {
         );
         assert_eq!(plan.fragments[1].max_tokens, 256);
         assert_eq!(plan.map.restore("[PERSON_1]"), "Dr. Okafor");
+    }
+
+    #[test]
+    fn unknown_entity_kind_is_other() {
+        // Gemma 3 1B copies the old prompt's "person|place|..." literally.
+        let p = Planner::new(Canned(
+            r#"{"entities":[{"text":"Tulsa","kind":"person|place|other"},{"text":"Ann"}],
+                "fragments":[{"text":"Is Ann in Tulsa?","sensitivity":"specific"}]}"#,
+        ));
+        let plan = p.plan("x").unwrap();
+        assert_eq!(plan.fragments[0].text, "Is [THING_2] in [THING_1]?");
     }
 
     #[test]

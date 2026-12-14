@@ -62,6 +62,26 @@ impl LlamaLocalModel {
 
 impl LocalModel for LlamaLocalModel {
     fn complete(&self, prompt: &str, max_tokens: u32) -> Result<String, String> {
+        self.generate(prompt, max_tokens, None)
+    }
+
+    fn complete_with_grammar(
+        &self,
+        prompt: &str,
+        max_tokens: u32,
+        grammar: &str,
+    ) -> Result<String, String> {
+        self.generate(prompt, max_tokens, Some(grammar))
+    }
+}
+
+impl LlamaLocalModel {
+    fn generate(
+        &self,
+        prompt: &str,
+        max_tokens: u32,
+        grammar: Option<&str>,
+    ) -> Result<String, String> {
         let text = self.templated(prompt)?;
         let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(self.n_ctx));
         let mut ctx = self
@@ -84,12 +104,18 @@ impl LocalModel for LlamaLocalModel {
         ctx.decode(&mut batch).map_err(|e| e.to_string())?;
 
         // Greedy keeps JSON plans deterministic.
-        let mut sampler = LlamaSampler::greedy();
+        let mut sampler = match grammar {
+            Some(g) => LlamaSampler::chain_simple([
+                LlamaSampler::grammar(&self.model, g, "root").map_err(|e| e.to_string())?,
+                LlamaSampler::greedy(),
+            ]),
+            None => LlamaSampler::greedy(),
+        };
         let mut out = Vec::new();
         let mut pos = tokens.len() as i32;
         for _ in 0..max_tokens {
+            // `sample` also accepts the token into the sampler state.
             let tok = sampler.sample(&ctx, batch.n_tokens() - 1);
-            sampler.accept(tok);
             if vocab.is_eog(tok) {
                 break;
             }

@@ -44,6 +44,17 @@ fn cases() -> Vec<Case> {
 
 fn load(var: &str) -> Option<LlamaLocalModel> {
     let path = std::env::var(var).ok()?;
+    // `cargo test` runs from the crate directory, so a relative path (as in
+    // the README, `models/...`) is taken from the workspace root instead.
+    let path = if std::path::Path::new(&path).is_relative() {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../").to_string() + &path
+    } else {
+        path
+    };
+    assert!(
+        std::path::Path::new(&path).is_file(),
+        "{var}={path}: no such file"
+    );
     let started = std::time::Instant::now();
     let m = LlamaLocalModel::load(&path, N_CTX).unwrap_or_else(|e| panic!("loading {path}: {e}"));
     eprintln!("loaded {path} in {:.1?}", started.elapsed());

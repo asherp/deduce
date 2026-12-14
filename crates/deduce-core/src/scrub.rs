@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum EntityKind {
     Person,
@@ -18,6 +20,11 @@ pub enum EntityKind {
     Date,
     Number,
     Identifier,
+    /// Also catches kinds a small model invents (or a copied
+    /// `"person|place|..."`): the entity's text is what gets scrubbed, so
+    /// an unknown kind must not throw the whole plan away.
+    #[default]
+    #[serde(other)]
     Other,
 }
 
@@ -38,6 +45,7 @@ impl EntityKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entity {
     pub text: String,
+    #[serde(default)]
     pub kind: EntityKind,
 }
 
