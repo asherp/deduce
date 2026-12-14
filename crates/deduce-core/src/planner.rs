@@ -85,13 +85,20 @@ pub struct Plan {
 const PLAN_PROMPT: &str = r#"You split a private question into smaller questions that can each be sent to a stranger.
 Rules:
 - List every name, place, organization, date, number, and identifier in "entities". Each "kind" is one of: person, place, organization, date, number, identifier, other.
-- Each fragment must make sense alone and must not reveal why it is asked.
+- Write two to four fragments. Each must be about the user's question, make sense alone, and not reveal why it is asked.
 - Prefer general questions whose answers you can combine yourself.
 - Each "sensitivity" is one of: "local_only" if the fragment cannot be made safe, "specific" if it still carries something real, else "bland".
-Reply with JSON only, shaped like this example:
-{"entities":[{"text":"Ann Lee","kind":"person"},{"text":"Boise","kind":"place"}],
- "fragments":[{"text":"What rights do renters have when a landlord keeps a deposit?","sensitivity":"bland","max_tokens":512}]}
+Reply with JSON only.
 
+Example question:
+My landlord Greg Hall kept my $1,200 deposit after I moved out of 14 Elm St in Boise in May. Can he do that?
+Example reply:
+{"entities":[{"text":"Greg Hall","kind":"person"},{"text":"$1,200","kind":"number"},{"text":"14 Elm St","kind":"identifier"},{"text":"Boise","kind":"place"},{"text":"May","kind":"date"}],
+ "fragments":[{"text":"In the US, when may a landlord keep a tenant's security deposit?","sensitivity":"bland","max_tokens":512},
+  {"text":"How long does a landlord have to return a security deposit after move-out?","sensitivity":"bland","max_tokens":512},
+  {"text":"What can a tenant do if a landlord keeps a deposit without explanation?","sensitivity":"bland","max_tokens":512}]}
+
+Now the user's question. Do not reuse the example's fragments.
 Question:
 "#;
 
