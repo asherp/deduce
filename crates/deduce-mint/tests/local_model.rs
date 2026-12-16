@@ -32,7 +32,7 @@ use deduce_mint::treasury::EcashTreasury;
 use deduce_mint::upstream::OpenAiCompatible;
 use deduce_protocol::accounting::units_for;
 use deduce_protocol::{AcceptedMint, ChatMessage, Direction, ModelId, Role};
-use deduce_wallet::{ModelAccount, http_client};
+use deduce_wallet::{DEFAULT_MAX_TOKENS, ModelAccount, WalletError, http_client};
 
 mod common;
 use common::{funded_sat_wallet, start_sat_mint};
@@ -107,14 +107,25 @@ async fn buy_redeem_and_change_with_gemma() {
 
     let mut input_bal = 1250;
     let mut output_bal = 1000;
-    // A normal answer, then one cut off by max_tokens (no change due).
+
+    // The user does not know how long the reply will be, so the wallet
+    // prepays an output cap per request (default 512 tokens, here 52 units),
+    // the node passes it to the model as max_tokens, and unused output
+    // units come back as blinded change.
+    assert_eq!(account.default_max_tokens(), DEFAULT_MAX_TOKENS);
+    // A cap above the node's limit is refused before anything is spent.
+    let err = account.ask(vec![ChatMessage { role: Role::User, content: "hi".into() }], 1, 513).await.unwrap_err();
+    assert!(matches!(err, WalletError::MaxTokens(513, 512)), "{err:?}");
+
+    // A short answer under the default cap (most of it refunded), then one
+    // cut off at a small cap (nothing refunded).
     let cases = [
         (
             vec![
                 ChatMessage { role: Role::System, content: "Answer in one short sentence.".into() },
                 ChatMessage { role: Role::User, content: "What does a Cashu mint do?".into() },
             ],
-            200u32,
+            account.default_max_tokens(),
         ),
         (
             vec![ChatMessage { role: Role::User, content: "Count slowly from one to one hundred in words.".into() }],
@@ -127,7 +138,11 @@ async fn buy_redeem_and_change_with_gemma() {
         let input_units = units_for(counted, 10).unwrap();
         let output_units = units_for(u64::from(max_tokens), 10).unwrap();
 
-        let ans = account.ask(messages, input_units, max_tokens).await.unwrap();
+        let ans = if i == 0 {
+            account.ask_default(messages, input_units).await.unwrap()
+        } else {
+            account.ask(messages, input_units, max_tokens).await.unwrap()
+        };
         let used = ans.usage.output_tokens;
         let retokenized = tokenizer.count_tokens(&ans.content) as u64;
         println!(
@@ -150,6 +165,11 @@ async fn buy_redeem_and_change_with_gemma() {
         let spent = units_for(used, 10).unwrap();
         assert_eq!(ans.output_paid, output_units);
         assert_eq!(ans.change_received, output_units - spent);
+        if i == 0 {
+            // Stopped on its own well under the cap.
+            assert!(used < u64::from(max_tokens));
+            assert!(ans.change_received > 0);
+        }
         if i == 1 {
             // Cut off at the cap: every output unit paid was spent.
             assert_eq!(used, u64::from(max_tokens));

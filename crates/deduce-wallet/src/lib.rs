@@ -25,6 +25,11 @@ use thiserror::Error;
 
 pub use cdk::wallet::MintQuote;
 
+/// Output cap the wallet prepays when the caller sets none. A fragment's
+/// answer is usually short; whatever it does not use comes back as change,
+/// so a generous cap costs only the units held in flight.
+pub const DEFAULT_MAX_TOKENS: u32 = 512;
+
 #[derive(Debug, Error)]
 pub enum WalletError {
     #[error("cashu wallet: {0}")]
@@ -141,6 +146,17 @@ impl ModelAccount {
 
     pub async fn balance(&self, dir: Direction) -> Result<u64, WalletError> {
         Ok(self.wallet(dir).total_balance().await?.into())
+    }
+
+    /// The cap [`Self::ask_default`] uses: [`DEFAULT_MAX_TOKENS`], or the
+    /// mint's own limit if that is lower.
+    pub fn default_max_tokens(&self) -> u32 {
+        DEFAULT_MAX_TOKENS.min(self.offer.max_output_tokens)
+    }
+
+    /// [`Self::ask`] with the default output cap.
+    pub async fn ask_default(&self, messages: Vec<ChatMessage>, input_units: u64) -> Result<Answer, WalletError> {
+        self.ask(messages, input_units, self.default_max_tokens()).await
     }
 
     /// Pay for and send one fragment. `input_units` covers the prompt as
