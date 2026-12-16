@@ -5,12 +5,10 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use deduce_core::transport::Transport;
 use deduce_mint::config::MintConfig;
-use cdk::nuts::CurrencyUnit;
 use cdk::wallet::Wallet;
 use deduce_mint::node::{Payments, app, build_mint};
 use deduce_mint::treasury::EcashTreasury;
@@ -18,6 +16,9 @@ use deduce_mint::upstream::Upstream;
 use deduce_protocol::AcceptedMint;
 use deduce_protocol::{ChatMessage, Direction, ModelId, Role, Usage};
 use deduce_wallet::{ModelAccount, WalletError, http_client};
+
+mod common;
+use common::{funded_sat_wallet, start_sat_mint};
 
 struct FakeUpstream {
     usage: Usage,
@@ -44,32 +45,6 @@ struct Harness {
     treasury: Arc<EcashTreasury>,
 }
 
-/// A plain sat mint with fake Lightning, serving on a random port.
-async fn start_sat_mint() -> String {
-    use std::collections::{HashMap, HashSet};
-
-    use cdk::mint::{MintBuilder, MintMeltLimits};
-    use cdk_common::common::FeeReserve;
-    use cdk_common::nut00::KnownMethod;
-    use cdk_common::nuts::PaymentMethod;
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let db = Arc::new(cdk_sqlite::mint::memory::empty().await.unwrap());
-    let fee = FeeReserve { min_fee_reserve: 1.into(), percent_fee_reserve: 1.0 };
-    let ln = cdk_fake_wallet::FakeWallet::new(fee, HashMap::default(), HashSet::default(), 0, CurrencyUnit::Sat);
-    let mut b = MintBuilder::new(db.clone()).with_name("sat mint".into()).with_urls(vec![url.clone()]);
-    b.add_payment_processor(CurrencyUnit::Sat, PaymentMethod::Known(KnownMethod::Bolt11), MintMeltLimits::new(1, 1_000_000), Arc::new(ln))
-        .await
-        .unwrap();
-    let seed: [u8; 64] = rand::random();
-    let mint = Arc::new(b.build_with_seed(db, &seed).await.unwrap());
-    mint.start().await.unwrap();
-    let router = cdk_axum::create_mint_router(mint, vec!["bolt11".into()]).await.unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    url
-}
-
 async fn start(usage: Usage) -> Harness {
     let sat_mint = start_sat_mint().await;
 
@@ -89,9 +64,7 @@ async fn start(usage: Usage) -> Harness {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
     // Buyer gets 1000 sat of ecash at the accepted mint.
-    let sats = Wallet::new(&sat_mint, CurrencyUnit::Sat, Arc::new(cdk_sqlite::wallet::memory::empty().await.unwrap()), rand::random(), None).unwrap();
-    let q = sats.mint_quote(cdk::nuts::PaymentMethod::BOLT11, Some(1000.into()), None, None).await.unwrap();
-    sats.wait_and_mint_quote(q, Default::default(), Default::default(), Duration::from_secs(10)).await.unwrap();
+    let sats = funded_sat_wallet(&sat_mint, 1000).await;
 
     let store = Arc::new(cdk_sqlite::wallet::memory::empty().await.unwrap());
     let account = ModelAccount::open(
@@ -167,9 +140,7 @@ async fn ecash_from_accepted_mint_buys_units() {
 async fn ecash_from_unlisted_mint_is_refused() {
     let h = start(Usage::default()).await;
     let other = start_sat_mint().await;
-    let w = Wallet::new(&other, CurrencyUnit::Sat, Arc::new(cdk_sqlite::wallet::memory::empty().await.unwrap()), rand::random(), None).unwrap();
-    let q = w.mint_quote(cdk::nuts::PaymentMethod::BOLT11, Some(10.into()), None, None).await.unwrap();
-    w.wait_and_mint_quote(q, Default::default(), Default::default(), Duration::from_secs(10)).await.unwrap();
+    let w = funded_sat_wallet(&other, 10).await;
     let token = w.prepare_send(10.into(), Default::default()).await.unwrap().confirm(None).await.unwrap();
     let err = h.account.buy_with_ecash(Direction::Input, &token.to_string()).await.unwrap_err();
     assert!(matches!(err, WalletError::Refused { status: 402, .. }), "{err:?}");
