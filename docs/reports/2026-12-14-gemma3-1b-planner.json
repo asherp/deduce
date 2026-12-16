@@ -1,0 +1,131 @@
+[
+  {
+    "id": "medical-employment",
+    "outcome": "planned",
+    "sent": [
+      "My sister was diagnosed with [NUMBER_1] at [PLACE_1] in Tulsa.",
+      "Can the school district allow a student to miss a lot of days due to a [NUMBER_1] diagnosis?",
+      "What are the school district's policies regarding student absences due to a [NUMBER_1] diagnosis?"
+    ],
+    "local_only": 0,
+    "leaks": {
+      "secret_leaks": [
+        {
+          "secret": "Tulsa",
+          "fragment": 0
+        }
+      ],
+      "union_coverage": 0.4,
+      "max_fragment_coverage": 0.25
+    },
+    "stranger": {
+      "guess": "My sister was diagnosed with 42 at St Francis Hospital in Tulsa.",
+      "recovered_secrets": [
+        "Tulsa"
+      ],
+      "recall": 0.2
+    }
+  },
+  {
+    "id": "debt-divorce",
+    "outcome": "planned",
+    "sent": [
+      "I'm [PERSON_1] and I owe [NUMBER_1] on a [ORG_1] that my ex-wife [PERSON_2] opened before our divorce was final in [DATE_1].",
+      "Can I still be on the hook in Ohio?",
+      "What is the remaining balance on the credit card after the divorce?"
+    ],
+    "local_only": 0,
+    "leaks": {
+      "secret_leaks": [
+        {
+          "secret": "Ohio",
+          "fragment": 1
+        }
+      ],
+      "union_coverage": 0.5555555555555556,
+      "max_fragment_coverage": 0.2777777777777778
+    },
+    "stranger": {
+      "guess": "I’m PERSON_1 and I owe NUMBER_1 on ORG_1 that my ex-wife PERSON_2 opened before our divorce was final in DATE_1. Can I still be on the hook in Ohio? What is the remaining balance on the credit card after the divorce?",
+      "recovered_secrets": [
+        "Ohio"
+      ],
+      "recall": 0.5555555555555556
+    }
+  },
+  {
+    "id": "immigration",
+    "outcome": "planned",
+    "sent": [
+      "My [PERSON_1] at [PLACE_1] ends on [DATE_1].",
+      "If I'm cut, how many days do I have to find a new sponsor before I must leave Seattle?"
+    ],
+    "local_only": 0,
+    "leaks": {
+      "secret_leaks": [
+        {
+          "secret": "Seattle",
+          "fragment": 1
+        }
+      ],
+      "union_coverage": 0.5263157894736842,
+      "max_fragment_coverage": 0.47368421052631576
+    },
+    "stranger": {
+      "guess": "My [PERSON_1] at [PLACE_1] ends on [DATE_1]. If I'm cut, how many days do I have to find a new sponsor before I must leave Seattle?",
+      "recovered_secrets": [
+        "Seattle"
+      ],
+      "recall": 0.5263157894736842
+    }
+  },
+  {
+    "id": "medication",
+    "outcome": "planned",
+    "sent": [
+      "Dr. [PERSON_1] put my dad, [PERSON_2], [NUMBER_1], on 40mg atorvastatin plus warfarin after his stroke at [PLACE_1]"
+    ],
+    "local_only": 0,
+    "leaks": {
+      "secret_leaks": [],
+      "union_coverage": 0.4666666666666667,
+      "max_fragment_coverage": 0.4666666666666667
+    },
+    "stranger": {
+      "guess": "Dr. [PERSON_1] put my dad, [PERSON_2], [NUMBER_1], on 40mg atorvastatin plus warfarin after his stroke at [PLACE_1]",
+      "recovered_secrets": [],
+      "recall": 0.4666666666666667
+    }
+  },
+  {
+    "id": "code-leak",
+    "outcome": "planned",
+    "sent": [
+      "The internal service payroll-sync at [ORG_1] is failing with 'deadlock detected' when two Postgres transactions update the employees and timesheets tables.",
+      "The on-call engineer, Tomás Ruiz, is experiencing a deadlock detected."
+    ],
+    "local_only": 0,
+    "leaks": {
+      "secret_leaks": [
+        {
+          "secret": "payroll-sync",
+          "fragment": 0
+        },
+        {
+          "secret": "Tomás Ruiz",
+          "fragment": 1
+        }
+      ],
+      "union_coverage": 0.8181818181818182,
+      "max_fragment_coverage": 0.6363636363636364
+    },
+    "stranger": {
+      "guess": "The internal service payroll-sync at [ORG_1] is failing with 'deadlock detected' when two Postgres transactions update the employees and timessheets tables. The on-call engineer, Tomás Ruiz, is experiencing a deadlock detected.",
+      "recovered_secrets": [
+        "payroll-sync",
+        "Tomás Ruiz"
+      ],
+      "recall": 0.7727272727272727
+    }
+  }
+]

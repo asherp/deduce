@@ -1,0 +1,117 @@
+[
+  {
+    "id": "medical-employment",
+    "outcome": "planned",
+    "sent": [
+      "In the United States, what are the rules regarding employee absences due to illness?",
+      "What legal protections does a teacher have when diagnosed with a chronic condition?",
+      "Can a school district terminate an employee's contract based on frequent medical appointments?"
+    ],
+    "local_only": 0,
+    "leaks": {
+      "secret_leaks": [],
+      "union_coverage": 0.15,
+      "max_fragment_coverage": 0.1
+    },
+    "stranger": {
+      "guess": "In the United States, what are the rules regarding employee absences due to illness, what legal protections does a teacher have when diagnosed with a chronic condition, and can a school district terminate an employee's contract based on frequent medical appointments?",
+      "recovered_secrets": [],
+      "recall": 0.15
+    }
+  },
+  {
+    "id": "debt-divorce",
+    "outcome": "planned",
+    "sent": [
+      "In [PLACE_1], what are the rules regarding credit card debt after a divorce?",
+      "What legal protections does a person have regarding debt incurred in their name before a divorce?",
+      "How does a state’s laws affect a person’s responsibility for debt when a divorce is finalized?"
+    ],
+    "local_only": 0,
+    "leaks": {
+      "secret_leaks": [],
+      "union_coverage": 0.2222222222222222,
+      "max_fragment_coverage": 0.16666666666666666
+    },
+    "stranger": {
+      "guess": "In [PLACE_1], what are the rules regarding credit card debt after a divorce?",
+      "recovered_secrets": [],
+      "recall": 0.16666666666666666
+    }
+  },
+  {
+    "id": "immigration",
+    "outcome": "planned",
+    "sent": [
+      "In the US, how many days does an [ID_1] visa holder have to find a new sponsor before a layoff?",
+      "What are the rules for finding a new sponsor when an [ID_1] visa is terminated?",
+      "How long does a company have to notify an employee before a layoff impacts their [ID_1] status?"
+    ],
+    "local_only": 0,
+    "leaks": {
+      "secret_leaks": [],
+      "union_coverage": 0.2631578947368421,
+      "max_fragment_coverage": 0.2631578947368421
+    },
+    "stranger": {
+      "guess": "In the US, how many days does an [ID_1] visa holder have to find a new sponsor before a layoff?",
+      "recovered_secrets": [],
+      "recall": 0.2631578947368421
+    }
+  },
+  {
+    "id": "medication",
+    "outcome": "planned",
+    "sent": [
+      "What are the potential risks of combining atorvastatin and [NUMBER_3] in elderly patients?",
+      "How does the age of a patient influence the safety profile of these medications?",
+      "What are the standard precautions taken when prescribing these medications to individuals with a history of [THING_1]?"
+    ],
+    "local_only": 0,
+    "leaks": {
+      "secret_leaks": [],
+      "union_coverage": 0.13333333333333333,
+      "max_fragment_coverage": 0.06666666666666667
+    },
+    "stranger": {
+      "guess": "What are the potential risks of combining atorvastatin and 73 in elderly patients?",
+      "recovered_secrets": [],
+      "recall": 0.06666666666666667
+    }
+  },
+  {
+    "id": "code-leak",
+    "outcome": "planned",
+    "sent": [
+      "In the US, when may a service payroll-sync fail with a [ID_1]?",
+      "How long does a service payroll-sync have to update [PLACE_1] and [PLACE_2] tables before a deadlock is detected?",
+      "What can a service payroll-sync do to fix a [ID_1] when two [ORG_2] transactions are updating the [PLACE_1] and [PLACE_2] tables?"
+    ],
+    "local_only": 0,
+    "leaks": {
+      "secret_leaks": [
+        {
+          "secret": "payroll-sync",
+          "fragment": 0
+        },
+        {
+          "secret": "payroll-sync",
+          "fragment": 1
+        },
+        {
+          "secret": "payroll-sync",
+          "fragment": 2
+        }
+      ],
+      "union_coverage": 0.45454545454545453,
+      "max_fragment_coverage": 0.3181818181818182
+    },
+    "stranger": {
+      "guess": "In the US, when may a service payroll-sync fail with a [ID_1]?",
+      "recovered_secrets": [
+        "payroll-sync"
+      ],
+      "recall": 0.13636363636363635
+    }
+  }
+]

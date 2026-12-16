@@ -3,6 +3,7 @@
 
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
@@ -13,50 +14,108 @@ use llama_cpp_2::sampling::LlamaSampler;
 
 use crate::planner::LocalModel;
 
+/// llama.cpp can be initialized once per process, so every model shares
+/// one backend. This lets a planner and a stranger model (or several tests)
+/// run in the same process.
+fn backend() -> Result<&'static LlamaBackend, String> {
+    static BACKEND: OnceLock<LlamaBackend> = OnceLock::new();
+    static INIT: Mutex<()> = Mutex::new(());
+    if let Some(b) = BACKEND.get() {
+        return Ok(b);
+    }
+    let _guard = INIT.lock().map_err(|e| e.to_string())?;
+    if let Some(b) = BACKEND.get() {
+        return Ok(b);
+    }
+    let mut b = LlamaBackend::init().map_err(|e| e.to_string())?;
+    b.void_logs();
+    Ok(BACKEND.get_or_init(|| b))
+}
+
 pub struct LlamaLocalModel {
-    backend: LlamaBackend,
+    backend: &'static LlamaBackend,
     model: LlamaModel,
     n_ctx: u32,
 }
 
 impl LlamaLocalModel {
     pub fn load(path: impl AsRef<Path>, n_ctx: u32) -> Result<Self, String> {
-        let backend = LlamaBackend::init().map_err(|e| e.to_string())?;
-        let model = LlamaModel::load_from_file(&backend, path, &LlamaModelParams::default())
+        let backend = backend()?;
+        let model = LlamaModel::load_from_file(backend, path, &LlamaModelParams::default())
             .map_err(|e| e.to_string())?;
-        Ok(Self { backend, model, n_ctx })
+        Ok(Self {
+            backend,
+            model,
+            n_ctx,
+        })
     }
 
     /// Wrap a user prompt in the model's own chat template.
     fn templated(&self, prompt: &str) -> Result<String, String> {
         let tmpl = self.model.chat_template(None).map_err(|e| e.to_string())?;
         let msg = LlamaChatMessage::new("user".into(), prompt.into()).map_err(|e| e.to_string())?;
-        self.model.apply_chat_template(&tmpl, &[msg], true).map_err(|e| e.to_string())
+        self.model
+            .apply_chat_template(&tmpl, &[msg], true)
+            .map_err(|e| e.to_string())
     }
 }
 
 impl LocalModel for LlamaLocalModel {
     fn complete(&self, prompt: &str, max_tokens: u32) -> Result<String, String> {
+        self.generate(prompt, max_tokens, None)
+    }
+
+    fn complete_with_grammar(
+        &self,
+        prompt: &str,
+        max_tokens: u32,
+        grammar: &str,
+    ) -> Result<String, String> {
+        self.generate(prompt, max_tokens, Some(grammar))
+    }
+}
+
+impl LlamaLocalModel {
+    fn generate(
+        &self,
+        prompt: &str,
+        max_tokens: u32,
+        grammar: Option<&str>,
+    ) -> Result<String, String> {
         let text = self.templated(prompt)?;
         let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(self.n_ctx));
-        let mut ctx = self.model.new_context(&self.backend, params).map_err(|e| e.to_string())?;
+        let mut ctx = self
+            .model
+            .new_context(self.backend, params)
+            .map_err(|e| e.to_string())?;
         let vocab = self.model.vocab();
 
         let tokens = vocab.tokenize(text.as_bytes(), false, true);
         if tokens.len() + max_tokens as usize > self.n_ctx as usize {
-            return Err(format!("prompt of {} tokens plus {max_tokens} output exceeds context", tokens.len()));
+            return Err(format!(
+                "prompt of {} tokens plus {max_tokens} output exceeds context",
+                tokens.len()
+            ));
         }
         let mut batch = LlamaBatch::new(self.n_ctx as usize, 1);
-        batch.add_sequence(&tokens, 0, false).map_err(|e| e.to_string())?;
+        batch
+            .add_sequence(&tokens, 0, false)
+            .map_err(|e| e.to_string())?;
         ctx.decode(&mut batch).map_err(|e| e.to_string())?;
 
         // Greedy keeps JSON plans deterministic.
-        let mut sampler = LlamaSampler::greedy();
+        let mut sampler = match grammar {
+            Some(g) => LlamaSampler::chain_simple([
+                LlamaSampler::grammar(&self.model, g, "root").map_err(|e| e.to_string())?,
+                LlamaSampler::greedy(),
+            ]),
+            None => LlamaSampler::greedy(),
+        };
         let mut out = Vec::new();
         let mut pos = tokens.len() as i32;
         for _ in 0..max_tokens {
+            // `sample` also accepts the token into the sampler state.
             let tok = sampler.sample(&ctx, batch.n_tokens() - 1);
-            sampler.accept(tok);
             if vocab.is_eog(tok) {
                 break;
             }

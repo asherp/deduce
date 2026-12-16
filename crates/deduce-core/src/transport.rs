@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 pub enum Transport {
     /// Tor SOCKS5 proxy, e.g. `socks5h://127.0.0.1:9050` (Orbot) or an
     /// embedded Arti client. Use a fresh circuit per fragment.
-    Tor { socks_url: String, isolate_per_fragment: bool },
+    Tor {
+        socks_url: String,
+        isolate_per_fragment: bool,
+    },
     /// Oblivious relay that forwards to the mint without seeing content.
     Relay { url: String },
     /// No network privacy. Development only.
@@ -32,6 +35,11 @@ mod tests {
     #[test]
     fn direct_is_flagged() {
         assert!(!Transport::Direct.hides_ip());
-        assert!(Transport::Relay { url: "https://r".into() }.hides_ip());
+        assert!(
+            Transport::Relay {
+                url: "https://r".into()
+            }
+            .hides_ip()
+        );
     }
 }

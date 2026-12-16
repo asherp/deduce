@@ -53,6 +53,34 @@ cp crates/deduce-mint/mint.example.toml mint.toml
 UPSTREAM_API_KEY=... cargo run -p deduce-mint -- mint.toml
 ```
 
+## Privacy tests
+
+Fast and deterministic (part of `cargo test`, no model needed):
+
+- `deduce-core` unit tests: scrubbing (one pass, longest match first, ASCII case folded,
+  placeholders never rewritten), planner JSON parsing (prose, code fences, `<think>` blocks),
+  fail-closed leftovers, stitching restores placeholders on the phone only, routing
+  (distinct operators, trusted mints for specific fragments, shuffled send order).
+- `crates/deduce-core/tests/pipeline.rs`: plan, route, send to fake mints, stitch, then audit
+  what each mint saw against ground-truth secrets in `tests/fixtures/queries.json`.
+
+Model-backed (the design doc's first test: can a stranger rebuild the query from the fragments?).
+Behind `--features llama` and `#[ignore]`:
+
+```sh
+scripts/fetch-models.sh gemma3-1b        # or qwen3-1.7b, gemma3-4b, phi4-mini; needs huggingface.co
+DEDUCE_MODEL=models/gemma-3-1b-it-Q4_K_M.gguf \
+DEDUCE_STRANGER_MODEL=models/gemma-3-4b-it-Q4_K_M.gguf \
+DEDUCE_REPORT=/tmp/stranger.json \
+  cargo test -p deduce-core --features llama --release --test model -- --ignored --nocapture --test-threads=1
+```
+
+The planner runs on each fixture query; a test fails if a ground-truth secret reaches a fragment,
+if the stranger (a model given only the fragments) names a secret, or if the planner's reply is
+not a plan. Plans that fail closed are reported, not failed. The report also gives how much of
+each query's vocabulary the fragments and the stranger's guess carry. Reasoning models such as
+Qwen3 may spend their token budget inside `<think>`; that shows up as a failed plan.
+
 ## Android (Pixel 10)
 
 ```sh
