@@ -5,6 +5,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+# Builds tests/local_model.rs, which counts tokens with a GGUF model's own
+# tokenizer via llama.cpp.
+llama = ["deduce-core/llama"]
+
 [dependencies]
 deduce-protocol.workspace = true
 serde.workspace = true

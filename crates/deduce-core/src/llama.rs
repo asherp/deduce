@@ -50,6 +50,31 @@ impl LlamaLocalModel {
         })
     }
 
+    /// Prompt tokens for a chat request, counted with this model's own
+    /// tokenizer after applying its chat template (with the generation
+    /// prompt), the way an OpenAI-compatible server bills `prompt_tokens`.
+    pub fn count_chat_tokens(&self, messages: &[deduce_protocol::ChatMessage]) -> Result<usize, String> {
+        let tmpl = self.model.chat_template(None).map_err(|e| e.to_string())?;
+        let msgs = messages
+            .iter()
+            .map(|m| {
+                let role = match m.role {
+                    deduce_protocol::Role::System => "system",
+                    deduce_protocol::Role::User => "user",
+                    deduce_protocol::Role::Assistant => "assistant",
+                };
+                LlamaChatMessage::new(role.into(), m.content.clone()).map_err(|e| e.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let text = self.model.apply_chat_template(&tmpl, &msgs, true).map_err(|e| e.to_string())?;
+        Ok(self.model.vocab().tokenize(text.as_bytes(), false, true).len())
+    }
+
+    /// Tokens in plain text (no template, no BOS), e.g. a completion.
+    pub fn count_tokens(&self, text: &str) -> usize {
+        self.model.vocab().tokenize(text.as_bytes(), false, false).len()
+    }
+
     /// Wrap a user prompt in the model's own chat template.
     fn templated(&self, prompt: &str) -> Result<String, String> {
         let tmpl = self.model.chat_template(None).map_err(|e| e.to_string())?;
