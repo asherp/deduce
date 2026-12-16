@@ -67,7 +67,22 @@ impl LlamaLocalModel {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let text = self.model.apply_chat_template(&tmpl, &msgs, true).map_err(|e| e.to_string())?;
-        Ok(self.model.vocab().tokenize(text.as_bytes(), false, true).len())
+        Ok(self.prompt_tokens(&text).len())
+    }
+
+    /// Tokenize a templated prompt the way llama.cpp's own server does:
+    /// add BOS if the model wants one and the template did not already put
+    /// it there. llama.cpp's built-in templates (used by
+    /// `apply_chat_template`) leave BOS to the tokenizer, so without this a
+    /// Gemma prompt is one token short and runs without its BOS.
+    fn prompt_tokens(&self, text: &str) -> Vec<llama_cpp_2::token::LlamaToken> {
+        let vocab = self.model.vocab();
+        let mut tokens = vocab.tokenize(text.as_bytes(), true, true);
+        let bos = vocab.bos();
+        if tokens.len() >= 2 && tokens[0] == bos && tokens[1] == bos {
+            tokens.remove(0);
+        }
+        tokens
     }
 
     /// Tokens in plain text (no template, no BOS), e.g. a completion.
@@ -115,7 +130,7 @@ impl LlamaLocalModel {
             .map_err(|e| e.to_string())?;
         let vocab = self.model.vocab();
 
-        let tokens = vocab.tokenize(text.as_bytes(), false, true);
+        let tokens = self.prompt_tokens(&text);
         if tokens.len() + max_tokens as usize > self.n_ctx as usize {
             return Err(format!(
                 "prompt of {} tokens plus {max_tokens} output exceeds context",

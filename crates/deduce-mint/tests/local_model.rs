@@ -152,11 +152,8 @@ async fn buy_redeem_and_change_with_gemma() {
         );
 
         assert!(!ans.content.trim().is_empty());
-        // Our tokenizer and the model server agree on the prompt, up to one
-        // extra <bos>: llama-cpp-python adds BOS to a Gemma template that
-        // already starts with one, and bills (and runs) both.
-        let extra = ans.usage.input_tokens.checked_sub(counted).expect("server counted fewer prompt tokens");
-        assert!(extra <= 1, "server counted {extra} more prompt tokens than Gemma's tokenizer");
+        // Our tokenizer and the model server agree exactly on the prompt.
+        assert_eq!(ans.usage.input_tokens, counted, "prompt token counts differ");
         // Reported output matches the text it returned (re-tokenizing can
         // merge a token or two differently, nothing more).
         assert!(used <= u64::from(max_tokens));
