@@ -54,6 +54,10 @@ pub fn http_client(t: &Transport) -> Result<reqwest::Client, WalletError> {
         Transport::Relay { url } => b.proxy(reqwest::Proxy::all(url)?),
         Transport::Direct => b,
     };
+    #[cfg(target_os = "android")]
+    let b = b.tls_certs_only(
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| reqwest::Certificate::from_der(c).ok()),
+    );
     Ok(b.build()?)
 }
 
@@ -87,8 +91,21 @@ impl ModelAccount {
         let base = mint_url.trim_end_matches('/');
         let info: MintInfo = http.get(format!("{base}{API_PREFIX}/info")).send().await?.error_for_status()?.json().await?;
         let offer = info.offer(model).cloned().ok_or_else(|| WalletError::NoOffer(model.clone()))?;
-        let input = Wallet::new(base, Direction::Input.unit_for(model), store.clone(), seed, None)?;
-        let output = Wallet::new(base, Direction::Output.unit_for(model), store, seed, None)?;
+        Self::from_offer(base, offer, store, seed, http)
+    }
+
+    /// Open wallets for an offer already fetched from the mint's info, so a
+    /// client holding several models does not refetch it per model.
+    pub fn from_offer(
+        mint_url: &str,
+        offer: ModelOffer,
+        store: Arc<dyn WalletDatabase<cdk_common::database::Error> + Send + Sync>,
+        seed: [u8; 64],
+        http: reqwest::Client,
+    ) -> Result<Self, WalletError> {
+        let base = mint_url.trim_end_matches('/');
+        let input = Wallet::new(base, Direction::Input.unit_for(&offer.model), store.clone(), seed, None)?;
+        let output = Wallet::new(base, Direction::Output.unit_for(&offer.model), store, seed, None)?;
         Ok(Self { mint_url: base.to_string(), offer, input, output, http })
     }
 

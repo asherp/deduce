@@ -1,0 +1,361 @@
+package app.deduce.wallet
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import uniffi.deduce_ffi.Direction
+import uniffi.deduce_ffi.ModelPrice
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+                App()
+            }
+        }
+    }
+}
+
+private enum class Tab(val label: String, val glyph: String) { Chat("Chat", "💬"), Buy("Buy", "＋"), Mint("Mint", "⚙") }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun App(vm: WalletViewModel = viewModel()) {
+    var tab by rememberSaveable { mutableStateOf(if (vm.mintUrl.isBlank()) Tab.Mint else Tab.Chat) }
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(vm.notice) {
+        vm.notice?.let {
+            snackbar.showSnackbar(it)
+            vm.notice = null
+        }
+    }
+    Scaffold(
+        topBar = {
+            TopAppBar(title = {
+                Column {
+                    Text(vm.mint?.name ?: "Deduce")
+                    val b = vm.balanceFor(vm.model)
+                    if (b != null) {
+                        Text("${vm.model}: ${b.input} in · ${b.output} out", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            })
+        },
+        bottomBar = {
+            NavigationBar {
+                Tab.entries.forEach { t ->
+                    NavigationBarItem(selected = tab == t, onClick = { tab = t }, icon = { Text(t.glyph) }, label = { Text(t.label) })
+                }
+            }
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().imePadding()) {
+            if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth()) else Spacer(Modifier.height(4.dp))
+            when (tab) {
+                Tab.Chat -> ChatScreen(vm)
+                Tab.Buy -> BuyScreen(vm)
+                Tab.Mint -> MintScreen(vm)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NeedsMint(vm: WalletViewModel, content: @Composable () -> Unit) {
+    if (vm.wallet == null || vm.mint == null) {
+        Text("Connect to a mint first (Mint tab).", Modifier.padding(16.dp))
+    } else {
+        content()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModelPicker(vm: WalletViewModel) {
+    val models = vm.mint?.models ?: emptyList()
+    var open by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = open, onExpandedChange = { open = it }) {
+        OutlinedTextField(
+            value = vm.model,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text("Model") },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = open) },
+            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+        )
+        ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            models.forEach { m ->
+                val b = vm.balanceFor(m.model)
+                DropdownMenuItem(
+                    text = { Text("${m.model}  (${b?.input ?: 0} in, ${b?.output ?: 0} out)") },
+                    onClick = {
+                        vm.selectModel(m.model)
+                        open = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatScreen(vm: WalletViewModel) = NeedsMint(vm) {
+    var prompt by rememberSaveable { mutableStateOf("") }
+    var system by rememberSaveable { mutableStateOf("") }
+    var showSystem by rememberSaveable { mutableStateOf(false) }
+    var cap by rememberSaveable(vm.model) { mutableStateOf(vm.defaultCap(vm.model).toString()) }
+    LaunchedEffect(prompt, system, vm.model) { vm.countLater(system, prompt) }
+
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        ModelPicker(vm)
+        Spacer(Modifier.height(8.dp))
+        if (showSystem) {
+            OutlinedTextField(system, { system = it }, label = { Text("System prompt (optional)") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
+        } else {
+            TextButton(onClick = { showSystem = true }) { Text("Add system prompt") }
+        }
+        OutlinedTextField(prompt, { prompt = it }, label = { Text("Prompt") }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 6)
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+            OutlinedTextField(
+                cap,
+                { cap = it.filter(Char::isDigit) },
+                label = { Text("Output cap") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.width(130.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                val c = vm.promptCount
+                Text(
+                    when {
+                        c == null -> "Prompt: –"
+                        c.exact -> "Prompt: ${c.tokens} tokens"
+                        else -> "Prompt: ~${c.tokens} tokens (estimate)"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text("Max ${vm.maxOutputFor(vm.model)} out; unused comes back", style = MaterialTheme.typography.bodySmall)
+            }
+            Button(
+                enabled = !vm.busy && prompt.isNotBlank() && vm.model.isNotBlank(),
+                onClick = { vm.ask(system, prompt, cap.toUIntOrNull()) { prompt = "" } },
+            ) { Text("Send") }
+        }
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
+            items(vm.history) { ex -> ExchangeCard(ex) }
+        }
+    }
+}
+
+@Composable
+private fun ExchangeCard(ex: Exchange) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text(ex.prompt, style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(6.dp))
+            val r = ex.reply
+            if (r != null) {
+                SelectionContainer { Text(r.content) }
+                Spacer(Modifier.height(6.dp))
+                val estimate = if (r.countExact) "" else " · prompt count was an estimate"
+                Text(
+                    "${ex.model} · paid ${r.inputPaid} in + ${r.outputPaid} out, ${r.change} out back · " +
+                        "mint counted ${r.inputTokens} in / ${r.outputTokens} out · ${r.costMsat} msat$estimate",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                Text(ex.error ?: "failed", color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+
+private fun sat(msatPerMtok: ULong): String {
+    val s = msatPerMtok.toDouble() / 1000.0
+    return if (s % 1.0 == 0.0) "%.0f".format(s) else "%.3f".format(s)
+}
+
+private fun clipboardText(ctx: Context): String? {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    return cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
+}
+
+private fun copy(ctx: Context, text: String) {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("cashu token", text))
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DirectionPicker(dir: Direction, onChange: (Direction) -> Unit) {
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        listOf(Direction.INPUT to "Input tokens", Direction.OUTPUT to "Output tokens").forEachIndexed { i, (d, label) ->
+            SegmentedButton(selected = dir == d, onClick = { onChange(d) }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+        }
+    }
+}
+
+@Composable
+private fun BuyScreen(vm: WalletViewModel) = NeedsMint(vm) {
+    val ctx = LocalContext.current
+    var dir by rememberSaveable { mutableStateOf(Direction.INPUT) }
+    var token by rememberSaveable { mutableStateOf("") }
+    val price: ModelPrice? = vm.mint?.models?.firstOrNull { it.model == vm.model }
+    Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ModelPicker(vm)
+        DirectionPicker(dir) { dir = it }
+        if (price != null) {
+            val p = if (dir == Direction.INPUT) price.inputMsatPerMtok else price.outputMsatPerMtok
+            val perSat = if (p > 0uL) 1_000_000_000uL / p else 0uL
+            Text("${sat(p)} sat per million tokens · 1 sat buys $perSat tokens", style = MaterialTheme.typography.bodyMedium)
+        }
+        Text(
+            "Pay with sat ecash from: " + (vm.mint?.acceptedMints?.joinToString(", ") ?: ""),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedTextField(token, { token = it.trim() }, label = { Text("cashuA… / cashuB… token") }, modifier = Modifier.fillMaxWidth(), maxLines = 4)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { clipboardText(ctx)?.let { token = it.trim() } }) { Text("Paste") }
+            Button(enabled = !vm.busy && token.isNotBlank(), onClick = { vm.buy(vm.model, dir, token) { token = "" } }) { Text("Buy") }
+        }
+        HorizontalDivider()
+        Text("Balances at this mint", style = MaterialTheme.typography.titleSmall)
+        vm.balances.forEach { b -> Text("${b.model}: ${b.input} in · ${b.output} out", fontFamily = FontFamily.Monospace) }
+    }
+}
+
+@Composable
+private fun MintScreen(vm: WalletViewModel) {
+    val ctx = LocalContext.current
+    var url by rememberSaveable { mutableStateOf(vm.mintUrl.ifBlank { "http://192.168.1.10:3338" }) }
+    var receive by rememberSaveable { mutableStateOf("") }
+    var sendAmount by rememberSaveable { mutableStateOf("") }
+    var sendDir by rememberSaveable { mutableStateOf(Direction.OUTPUT) }
+    var sent by rememberSaveable { mutableStateOf<String?>(null) }
+    Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(url, { url = it }, label = { Text("Mint URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = !vm.busy, onClick = { vm.connect(url) }) { Text("Connect") }
+            OutlinedButton(enabled = !vm.busy && vm.wallet != null, onClick = { vm.refresh() }) { Text("Refresh") }
+        }
+        val m = vm.mint ?: return@Column
+        Card(colors = CardDefaults.cardColors()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(m.name, style = MaterialTheme.typography.titleMedium)
+                Text(m.url, style = MaterialTheme.typography.bodySmall)
+                m.operator?.let { Text("Operator: $it", style = MaterialTheme.typography.bodySmall) }
+                m.jurisdiction?.let { Text("Jurisdiction: $it", style = MaterialTheme.typography.bodySmall) }
+                Spacer(Modifier.height(4.dp))
+                Text("Models (sat per million tokens)", style = MaterialTheme.typography.titleSmall)
+                m.models.forEach { p ->
+                    Text(
+                        "${p.model}: in ${sat(p.inputMsatPerMtok)}, out ${sat(p.outputMsatPerMtok)}, max out ${p.maxOutputTokens}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text("tokenizer: ${p.tokenizer}", style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("Accepts ecash from", style = MaterialTheme.typography.titleSmall)
+                m.acceptedMints.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+        HorizontalDivider()
+        Text("Move units between wallets", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "Units live only on this phone. To keep them through an uninstall, send them out as a token and receive it elsewhere.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedTextField(receive, { receive = it.trim() }, label = { Text("Receive: paste a unit token") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { clipboardText(ctx)?.let { receive = it.trim() } }) { Text("Paste") }
+            Button(enabled = !vm.busy && receive.isNotBlank(), onClick = { vm.receiveUnits(receive) { receive = "" } }) { Text("Receive") }
+        }
+        ModelPicker(vm)
+        DirectionPicker(sendDir) { sendDir = it }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                sendAmount,
+                { sendAmount = it.filter(Char::isDigit) },
+                label = { Text("Units") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.width(140.dp),
+            )
+            Button(enabled = !vm.busy && sendAmount.isNotBlank(), onClick = {
+                vm.sendUnits(vm.model, sendDir, sendAmount.toULong()) {
+                    sent = it
+                    copy(ctx, it)
+                    vm.notice = "Token copied to clipboard"
+                }
+            }) { Text("Send out") }
+        }
+        sent?.let { SelectionContainer { Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) } }
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "deduce-cli"
+description = "Command-line wallet for deduce mints (same core as the Android app)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "deduce"
+path = "src/main.rs"
+
+[dependencies]
+deduce-client = { path = "../deduce-client" }
+clap = { version = "4", features = ["derive", "env"] }
+tokio.workspace = true

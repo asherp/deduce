@@ -13,3 +13,8 @@ cdk-common = { version = "0.18.8", features = ["wallet"] }
 reqwest = { workspace = true, features = ["socks"] }
 serde_json.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Mozilla's roots, so TLS needs no JNI hookup to Android's trust store
+# (reqwest's default platform verifier does). CDK's own client does the same.
+webpki-root-certs = "1"

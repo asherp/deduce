@@ -1,0 +1,27 @@
+[package]
+name = "deduce-client"
+description = "Wallet app core shared by the CLI and the Android app: keys, local store, buying, balances, prompt counting, asking"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+deduce-protocol.workspace = true
+deduce-core.workspace = true
+deduce-wallet = { path = "../deduce-wallet" }
+cdk = { version = "0.18.8", default-features = false, features = ["wallet"] }
+cdk-common = { version = "0.18.8", features = ["wallet"] }
+cdk-sqlite = { version = "0.18.8", default-features = false, features = ["wallet"] }
+bip39 = { version = "2.2", features = ["rand"] }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "fs"] }
+# Pure-Rust tokenizer (fancy-regex, no oniguruma), so it cross-compiles for Android.
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+minijinja = { version = "2", features = ["loop_controls", "json"] }
+minijinja-contrib = { version = "2", features = ["pycompat"] }
+
+[dev-dependencies]
+tokio.workspace = true

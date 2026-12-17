@@ -34,4 +34,5 @@ rand.workspace = true
 cdk = { version = "0.18.8", default-features = false, features = ["mint", "wallet"] }
 deduce-core.workspace = true
 deduce-wallet = { path = "../deduce-wallet" }
+deduce-client = { path = "../deduce-client" }
 cdk-sqlite = { version = "0.18.8", features = ["mint", "wallet"] }
