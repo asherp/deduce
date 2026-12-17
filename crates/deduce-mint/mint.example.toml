@@ -23,5 +23,7 @@ model = "qwen3-32b"                      # name clients see; lowercase
 upstream_model = "qwen/qwen3-32b"        # name sent upstream
 max_output_tokens = 4096
 tokenizer = { kind = "hugging_face", repo = "Qwen/Qwen3-32B" }
-input = { msat_per_mtok = 80_000 }     # 80 sat per million input tokens
-output = { msat_per_mtok = 300_000 }   # 300 sat per million output tokens
+# OpenRouter, Dec 2026: $0.08 / $0.28 per million tokens; at ~$45k/BTC that is
+# ~180 / ~620 sat per million. These add roughly 10% on top.
+input = { msat_per_mtok = 200_000 }    # 200 sat per million input tokens
+output = { msat_per_mtok = 700_000 }   # 700 sat per million output tokens

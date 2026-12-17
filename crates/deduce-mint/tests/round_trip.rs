@@ -124,10 +124,10 @@ async fn pay_proxy_and_change() {
 #[tokio::test]
 async fn ecash_from_accepted_mint_buys_units() {
     let h = start(Usage::default()).await;
-    // Example config: input 80 sat per million tokens, so 10 sat buys 125,000.
+    // Example config: input 200 sat per million tokens, so 10 sat buys 50,000.
     let token = h.sats.prepare_send(10.into(), Default::default()).await.unwrap().confirm(None).await.unwrap();
-    assert_eq!(h.account.buy_with_ecash(Direction::Input, &token.to_string()).await.unwrap(), 125_000);
-    assert_eq!(h.account.balance(Direction::Input).await.unwrap(), 125_000);
+    assert_eq!(h.account.buy_with_ecash(Direction::Input, &token.to_string()).await.unwrap(), 50_000);
+    assert_eq!(h.account.balance(Direction::Input).await.unwrap(), 50_000);
     // The node now holds the sats at the accepted mint.
     assert_eq!(h.treasury.balances().await[0].1, 10);
 
