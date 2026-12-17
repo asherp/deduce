@@ -11,6 +11,9 @@ together on the phone. Design: `../Private inference design doc.md`.
 | `deduce-protocol` | Wire types shared by client and mint: model offers, per-model input/output units, redeem request/response, token accounting (units needed, change). |
 | `deduce-core` | Client core for the phone: planner (split + stitch via a `LocalModel`), placeholder scrubber with leftover check, router (operator diversity, trusted mints for specific fragments, shuffled order, jitter), wallet and transport interfaces. `--features llama` adds a llama.cpp-backed local model. |
 | `deduce-wallet` | Client wallet for one model at one mint: two CDK wallets (input and output units), buys units over Lightning, pays each request, unblinds change straight into the local store. Tor/relay via `reqwest` proxy. |
+| `deduce-client` | Wallet app core shared by the CLI and the Android app: seed and SQLite store in one directory, mint info, buy with accepted ecash, balances, exact prompt counting (the model's `tokenizer.json` + chat template, cached from Hugging Face), ask with output cap and change, send/receive unit tokens. |
+| `deduce-cli` | `deduce` command-line wallet over `deduce-client` (`info`, `buy`, `balance`, `count`, `ask`, `send`, `receive`). |
+| `deduce-ffi` | UniFFI bindings of `deduce-client` for Kotlin; built into the Android app (`android/`, see `android/README.md`). |
 | `deduce-mint` | Provider node: a CDK mint (two keysets per model) plus `/v1/deduce/info` and `/v1/deduce/chat` on the same port. Holds tokens pending while it calls an OpenAI-compatible upstream, marks them spent, and signs change onto the client's blank outputs. |
 
 ## Token model
@@ -38,10 +41,27 @@ Lightning is a later option: `PricedPayment` wraps any msat Lightning backend fo
 Working and tested end to end (`crates/deduce-mint/tests/round_trip.rs`): buy units with
 ecash from an accepted mint (and refuse ecash from unlisted mints), pay a request, proxy, settle, receive blinded change, spend the change, double-spend rejection,
 tokens returned when upstream fails, answer withheld when input is underpaid.
-Not yet: pre-call input counting with the model's tokenizer (the mint
-checks against upstream usage), and wiring the wallet to the planner and router.
+The wallet counts input with the model's tokenizer before paying (`deduce-client`); the mint still
+checks against upstream usage rather than counting itself. Not yet: wiring the wallet to the
+planner and router (the CLI and phone app send one prompt to one mint, unsplit).
 Known privacy gaps: `prepare_send` may swap right before a request (timing link on the same
 circuit); input has no change, so clients must count input exactly.
+
+## Wallets
+
+```sh
+cargo run -p deduce-mint --example devnet          # local test network: fake-Lightning sat mint, node, faucet
+cargo run -p deduce-cli -- --mint http://127.0.0.1:3338 info
+cargo run -p deduce-cli -- buy qwen3-0.6b in "$(curl -s 'http://127.0.0.1:3338/dev/faucet?sat=10')"
+cargo run -p deduce-cli -- buy qwen3-0.6b out "$(curl -s 'http://127.0.0.1:3338/dev/faucet?sat=20')"
+cargo run -p deduce-cli -- ask qwen3-0.6b "What does a Cashu mint do?" --max-tokens 256
+```
+
+The Android app (`android/`) has the same functions; build steps in `android/README.md`.
+Prompt counts match llama.cpp's exactly for Gemma 3 and Qwen3 (checked on 7 prompts each,
+including system prompts, multi-turn, emoji and CJK). A mint should list an ungated tokenizer
+repo (e.g. `unsloth/gemma-3-4b-it`, not the gated `google/...`); if the wallet can't get the
+tokenizer it pays a deliberately high estimate (bytes/2 plus overhead) instead.
 
 ## Build
 

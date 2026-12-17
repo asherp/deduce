@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/deduce-protocol", "crates/deduce-core", "crates/deduce-wallet", "crates/deduce-mint"]
+members = ["crates/deduce-protocol", "crates/deduce-core", "crates/deduce-wallet", "crates/deduce-mint", "crates/deduce-client", "crates/deduce-cli", "crates/deduce-ffi"]
 
 [workspace.package]
 version = "0.1.0"

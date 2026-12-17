@@ -1,0 +1,208 @@
+//! Kotlin bindings (UniFFI) for the deduce wallet core.
+//!
+//! The Android app holds one [`DeduceWallet`] per mint URL. Every call that
+//! touches the network is `suspend` on the Kotlin side and runs on a Tokio
+//! runtime owned by UniFFI.
+
+use std::sync::Arc;
+
+use deduce_client::deduce_protocol::{Direction as PDirection, ModelId, TokenizerRef, msat_for_units};
+use deduce_client::{Client, ClientError};
+
+uniffi::setup_scaffolding!();
+
+/// Every failure reaches Kotlin as `DeduceException.Failed` whose `message`
+/// is the error text.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum DeduceError {
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<ClientError> for DeduceError {
+    fn from(e: ClientError) -> Self {
+        DeduceError::Failed(e.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Direction {
+    Input,
+    Output,
+}
+
+impl From<Direction> for PDirection {
+    fn from(d: Direction) -> Self {
+        match d {
+            Direction::Input => PDirection::Input,
+            Direction::Output => PDirection::Output,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModelPrice {
+    pub model: String,
+    /// msat per million tokens.
+    pub input_msat_per_mtok: u64,
+    pub output_msat_per_mtok: u64,
+    pub max_output_tokens: u32,
+    /// Where the wallet gets the tokenizer, for display.
+    pub tokenizer: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MintSummary {
+    pub url: String,
+    pub name: String,
+    pub operator: Option<String>,
+    pub jurisdiction: Option<String>,
+    pub models: Vec<ModelPrice>,
+    pub accepted_mints: Vec<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModelBalance {
+    pub model: String,
+    pub input: u64,
+    pub output: u64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PromptCount {
+    pub tokens: u64,
+    pub exact: bool,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ChatReply {
+    pub content: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub input_paid: u64,
+    pub output_paid: u64,
+    pub change: u64,
+    pub count_exact: bool,
+    /// What the request cost at the mint's listed prices, in msat.
+    pub cost_msat: u64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Received {
+    pub model: String,
+    pub direction: Direction,
+    pub units: u64,
+}
+
+/// Default output cap the wallet prepays per request.
+#[uniffi::export]
+pub fn default_max_tokens() -> u32 {
+    deduce_client::DEFAULT_MAX_TOKENS
+}
+
+#[derive(uniffi::Object)]
+pub struct DeduceWallet {
+    inner: Client,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl DeduceWallet {
+    /// Open (or create) the wallet in `data_dir` for the mint at `mint_url`.
+    #[uniffi::constructor]
+    pub async fn open(data_dir: String, mint_url: String) -> Result<Arc<Self>, DeduceError> {
+        Ok(Arc::new(Self { inner: Client::open(data_dir, &mint_url).await? }))
+    }
+
+    pub fn mint_url(&self) -> String {
+        self.inner.mint_url().to_string()
+    }
+
+    pub async fn info(&self, refresh: bool) -> Result<MintSummary, DeduceError> {
+        let i = if refresh { self.inner.refresh().await? } else { self.inner.info().await? };
+        Ok(MintSummary {
+            url: self.inner.mint_url().to_string(),
+            name: i.name,
+            operator: i.operator,
+            jurisdiction: i.jurisdiction,
+            models: i
+                .offers
+                .into_iter()
+                .map(|o| ModelPrice {
+                    model: o.model.to_string(),
+                    input_msat_per_mtok: o.input.msat_per_mtok,
+                    output_msat_per_mtok: o.output.msat_per_mtok,
+                    max_output_tokens: o.max_output_tokens,
+                    tokenizer: match o.tokenizer {
+                        TokenizerRef::HuggingFace { repo, .. } => repo,
+                        TokenizerRef::Tiktoken { encoding } => format!("tiktoken {encoding}"),
+                        TokenizerRef::UpstreamReported => "reported by upstream".into(),
+                    },
+                })
+                .collect(),
+            accepted_mints: i.accepted_mints.into_iter().map(|m| m.url).collect(),
+        })
+    }
+
+    pub async fn balances(&self) -> Result<Vec<ModelBalance>, DeduceError> {
+        Ok(self
+            .inner
+            .balances()
+            .await?
+            .into_iter()
+            .map(|b| ModelBalance { model: b.model.to_string(), input: b.input, output: b.output })
+            .collect())
+    }
+
+    /// Buy units with sat ecash (`cashuA...`/`cashuB...`) from an accepted mint.
+    pub async fn buy(&self, model: String, direction: Direction, token: String) -> Result<u64, DeduceError> {
+        Ok(self.inner.buy(&ModelId::new(model), direction.into(), &token).await?)
+    }
+
+    pub async fn count_prompt(&self, model: String, system: Option<String>, prompt: String) -> Result<PromptCount, DeduceError> {
+        let c = self.inner.count_prompt(&ModelId::new(model), &Client::messages(system.as_deref(), &prompt)).await?;
+        Ok(PromptCount { tokens: c.tokens, exact: c.exact, note: c.note })
+    }
+
+    /// Pay for and send one prompt. `max_tokens` of None uses the default cap.
+    pub async fn ask(
+        &self,
+        model: String,
+        system: Option<String>,
+        prompt: String,
+        max_tokens: Option<u32>,
+    ) -> Result<ChatReply, DeduceError> {
+        let model = ModelId::new(model);
+        let r = self.inner.ask(&model, Client::messages(system.as_deref(), &prompt), max_tokens, None).await?;
+        let info = self.inner.info().await?;
+        let cost_msat = info
+            .offer(&model)
+            .map(|o| msat_for_units(r.input_paid, o.input.msat_per_mtok) + msat_for_units(r.output_paid - r.change, o.output.msat_per_mtok))
+            .unwrap_or(0);
+        Ok(ChatReply {
+            content: r.content,
+            input_tokens: r.input_tokens,
+            output_tokens: r.output_tokens,
+            input_paid: r.input_paid,
+            output_paid: r.output_paid,
+            change: r.change,
+            count_exact: r.count.exact,
+            cost_msat,
+        })
+    }
+
+    /// Take units out as a token, to move them to another wallet.
+    pub async fn send_units(&self, model: String, direction: Direction, amount: u64) -> Result<String, DeduceError> {
+        Ok(self.inner.send_units(&ModelId::new(model), direction.into(), amount).await?)
+    }
+
+    pub async fn receive_units(&self, token: String) -> Result<Received, DeduceError> {
+        let (model, dir, units) = self.inner.receive_units(&token).await?;
+        let direction = match dir {
+            PDirection::Input => Direction::Input,
+            PDirection::Output => Direction::Output,
+        };
+        Ok(Received { model: model.to_string(), direction, units })
+    }
+}
