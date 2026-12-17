@@ -41,7 +41,19 @@ Gradle runs `scripts/build-android-rust.sh` first, which cross-compiles
 Studio works the same way.
 
 The release APK is signed with the debug key so it installs as-is; use your own
-key before giving it to anyone.
+key before giving it to anyone (set `DEDUCE_KEYSTORE`, `DEDUCE_KEYSTORE_PASSWORD`,
+`DEDUCE_KEY_ALIAS`, `DEDUCE_KEY_PASSWORD`).
+
+## CI builds
+
+`.github/workflows/android-apk.yml` builds the APK on every PR that touches the
+app or crates (download it from the run's artifacts) and, on every merge to main,
+publishes a GitHub release `wallet-<n>` with the APK attached. To make those
+releases install as updates over each other, add a signing key as repo secrets
+`ANDROID_KEYSTORE_BASE64` (`base64 -w0 release.jks`), `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Without them each build gets a
+fresh debug key, and Android will only install it after uninstalling the old one,
+which deletes the wallet's units.
 
 ## Try it without real sats
 
