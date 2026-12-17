@@ -72,6 +72,17 @@ pip install flask && python examples/browser-wallet/app.py   # http://127.0.0.1:
 `--dev-fake-lightning` pays automatically; buying with ecash (`/v1/deduce/buy`) is not in the
 app. Test tool only: the curve math is not constant time and DLEQ proofs are not checked.
 
+Models:
+
+- Tested with Gemma 3 4B (`gemma-3-4b-it-Q4_K_M.gguf`) only.
+- Any model the mint offers should work if the local `llama-server` serves that same model,
+  since the app counts prompt tokens with its chat template and tokenizer. The other models in
+  `scripts/fetch-models.sh` are untested.
+- A mint whose upstream is a hosted model (as in `mint.example.toml`) will not work: the app
+  cannot count its tokens, and the mint keeps the tokens and withholds the answer when input
+  is underpaid.
+- The wallet uses the first model in the mint's offer list; there is no model picker.
+
 ## Privacy tests
 
 Fast and deterministic (part of `cargo test`, no model needed):
