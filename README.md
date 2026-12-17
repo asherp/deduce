@@ -54,6 +54,24 @@ cp crates/deduce-mint/mint.example.toml mint.toml
 UPSTREAM_API_KEY=... cargo run -p deduce-mint -- mint.toml
 ```
 
+## Browser test wallet
+
+`examples/browser-wallet` is a small Flask app for trying a mint by hand. The wallet runs in
+the page (`static/cashu.js`, no dependencies): it blinds and unblinds in the browser and keeps
+its tokens in `localStorage`. Flask only serves the page, relays requests to the mint, and
+counts prompt tokens through a local `llama-server` so input is paid exactly.
+
+```sh
+llama-server -m models/gemma-3-4b-it-Q4_K_M.gguf --alias gemma-3-4b-it -c 4096 --port 8080
+UPSTREAM_API_KEY=unused cargo run -p deduce-mint -- mint.toml --dev-fake-lightning
+pip install flask && python examples/browser-wallet/app.py   # http://127.0.0.1:5001
+```
+
+`mint.toml` needs `[upstream] base_url = "http://127.0.0.1:8080/v1"` and a model whose
+`upstream_model` is the server's alias. Units are bought through NUT-04 quotes, which
+`--dev-fake-lightning` pays automatically; buying with ecash (`/v1/deduce/buy`) is not in the
+app. Test tool only: the curve math is not constant time and DLEQ proofs are not checked.
+
 ## Privacy tests
 
 Fast and deterministic (part of `cargo test`, no model needed):
