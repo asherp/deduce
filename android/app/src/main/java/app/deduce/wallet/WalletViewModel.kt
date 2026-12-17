@@ -23,28 +23,29 @@ import uniffi.deduce_ffi.defaultMaxTokens
 /** One prompt and its answer, as shown in the chat list. */
 data class Exchange(val model: String, val prompt: String, val reply: ChatReply?, val error: String?)
 
-class WalletViewModel(app: Application) : AndroidViewModel(app) {
+class WalletViewModel(app: Application) : AndroidViewModel(app), WalletUi {
     private val prefs = app.getSharedPreferences("deduce", Context.MODE_PRIVATE)
     private val dataDir = app.filesDir.resolve("wallet").absolutePath
 
-    var mintUrl by mutableStateOf(prefs.getString("mint_url", "") ?: "")
+    override var mintUrl by mutableStateOf(prefs.getString("mint_url", "") ?: "")
         private set
     var wallet by mutableStateOf<DeduceWallet?>(null)
         private set
-    var mint by mutableStateOf<MintSummary?>(null)
+    override var mint by mutableStateOf<MintSummary?>(null)
         private set
-    var balances by mutableStateOf<List<ModelBalance>>(emptyList())
+    override var balances by mutableStateOf<List<ModelBalance>>(emptyList())
         private set
-    var model by mutableStateOf(prefs.getString("model", "") ?: "")
+    override var model by mutableStateOf(prefs.getString("model", "") ?: "")
         private set
-    var busy by mutableStateOf(false)
+    override var busy by mutableStateOf(false)
         private set
     /** Last error or confirmation, shown in a snackbar. */
-    var notice by mutableStateOf<String?>(null)
+    override var notice by mutableStateOf<String?>(null)
 
-    var promptCount by mutableStateOf<PromptCount?>(null)
+    override var promptCount by mutableStateOf<PromptCount?>(null)
         private set
-    val history = mutableStateListOf<Exchange>()
+    override val history = mutableStateListOf<Exchange>()
+    override val connected: Boolean get() = wallet != null && mint != null
 
     private var countJob: Job? = null
 
@@ -52,13 +53,11 @@ class WalletViewModel(app: Application) : AndroidViewModel(app) {
         if (mintUrl.isNotBlank()) connect(mintUrl)
     }
 
-    fun balanceFor(m: String): ModelBalance? = balances.firstOrNull { it.model == m }
+    override fun maxOutputFor(m: String): UInt = mint?.models?.firstOrNull { it.model == m }?.maxOutputTokens ?: defaultMaxTokens()
 
-    fun maxOutputFor(m: String): UInt = mint?.models?.firstOrNull { it.model == m }?.maxOutputTokens ?: defaultMaxTokens()
+    override fun defaultCap(m: String): UInt = minOf(defaultMaxTokens(), maxOutputFor(m))
 
-    fun defaultCap(m: String): UInt = minOf(defaultMaxTokens(), maxOutputFor(m))
-
-    fun selectModel(m: String) {
+    override fun selectModel(m: String) {
         model = m
         prefs.edit().putString("model", m).apply()
         promptCount = null
@@ -79,7 +78,7 @@ class WalletViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun connect(url: String) = run {
+    override fun connect(url: String) = run {
         val w = DeduceWallet.open(dataDir, url.trim())
         val info = w.info(true)
         wallet?.close()
@@ -91,13 +90,13 @@ class WalletViewModel(app: Application) : AndroidViewModel(app) {
         balances = w.balances()
     }
 
-    fun refresh() = run {
+    override fun refresh() = run {
         val w = wallet ?: return@run
         mint = w.info(true)
         balances = w.balances()
     }
 
-    fun buy(model: String, direction: Direction, token: String, done: () -> Unit) = run {
+    override fun buy(model: String, direction: Direction, token: String, done: () -> Unit) = run {
         val w = wallet ?: return@run
         val units = w.buy(model, direction, token)
         balances = w.balances()
@@ -107,7 +106,7 @@ class WalletViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Count the prompt shortly after the user stops typing. */
-    fun countLater(system: String, prompt: String) {
+    override fun countLater(system: String, prompt: String) {
         countJob?.cancel()
         val w = wallet ?: return
         val m = model
@@ -125,7 +124,7 @@ class WalletViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun ask(system: String, prompt: String, maxTokens: UInt?, done: () -> Unit) {
+    override fun ask(system: String, prompt: String, maxTokens: UInt?, done: () -> Unit) {
         val w = wallet ?: return
         val m = model
         run {
@@ -140,14 +139,14 @@ class WalletViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun sendUnits(model: String, direction: Direction, amount: ULong, done: (String) -> Unit) = run {
+    override fun sendUnits(model: String, direction: Direction, amount: ULong, done: (String) -> Unit) = run {
         val w = wallet ?: return@run
         val token = w.sendUnits(model, direction, amount)
         balances = w.balances()
         done(token)
     }
 
-    fun receiveUnits(token: String, done: () -> Unit) = run {
+    override fun receiveUnits(token: String, done: () -> Unit) = run {
         val w = wallet ?: return@run
         val r = w.receiveUnits(token)
         balances = w.balances()

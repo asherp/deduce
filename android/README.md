@@ -61,3 +61,15 @@ cleartext HTTP for this; real mints should use HTTPS.
 
 The `deduce` CLI (`cargo run -p deduce-cli -- --help`) uses the same core and
 the same commands, which is handy for checking a mint before trying the phone.
+
+## Screenshots
+
+`./gradlew recordRoborazziDebug` renders every screen on the JVM (Robolectric +
+Roborazzi, Pixel 10 size) from fixed wallet data in
+`app/src/test/.../ScreenshotTest.kt`, with no phone or mint needed. Copy
+`app/build/outputs/roborazzi/*.png` to `docs/screenshots/android/` when the UI
+changes, so PRs show the new screens.
+
+![Chat](../docs/screenshots/android/1-chat.png)
+![Buy](../docs/screenshots/android/2-buy.png)
+![Mint](../docs/screenshots/android/3-mint.png)

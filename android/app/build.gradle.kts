@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("io.github.takahirom.roborazzi")
 }
 
 android {
@@ -31,6 +32,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
+    // Screenshot tests render the real screens on the JVM (Robolectric +
+    // Roborazzi): `./gradlew recordRoborazziDebug`, PNGs land in
+    // app/build/outputs/roborazzi/.
+    testOptions { unitTests { isIncludeAndroidResources = true } }
 
     sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rust/jniLibs"))
     sourceSets["main"].java.srcDir(layout.buildDirectory.dir("rust/kotlin"))
@@ -68,4 +73,13 @@ dependencies {
     // UniFFI's Kotlin bindings call the Rust library through JNA.
     implementation("net.java.dev.jna:jna:5.17.0@aar")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+
+    testImplementation(composeBom)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.82.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.82.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-junit-rule:1.82.0")
 }

@@ -84,8 +84,8 @@ private enum class Tab(val label: String, val glyph: String) { Chat("Chat", "ðŸ’
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun App(vm: WalletViewModel = viewModel()) {
-    var tab by rememberSaveable { mutableStateOf(if (vm.mintUrl.isBlank()) Tab.Mint else Tab.Chat) }
+fun App(vm: WalletUi = viewModel<WalletViewModel>(), initialTab: Int? = null) {
+    var tab by rememberSaveable { mutableStateOf(initialTab?.let { Tab.entries[it] } ?: if (vm.mintUrl.isBlank()) Tab.Mint else Tab.Chat) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(vm.notice) {
         vm.notice?.let {
@@ -126,8 +126,8 @@ fun App(vm: WalletViewModel = viewModel()) {
 }
 
 @Composable
-private fun NeedsMint(vm: WalletViewModel, content: @Composable () -> Unit) {
-    if (vm.wallet == null || vm.mint == null) {
+private fun NeedsMint(vm: WalletUi, content: @Composable () -> Unit) {
+    if (!vm.connected) {
         Text("Connect to a mint first (Mint tab).", Modifier.padding(16.dp))
     } else {
         content()
@@ -136,7 +136,7 @@ private fun NeedsMint(vm: WalletViewModel, content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ModelPicker(vm: WalletViewModel) {
+private fun ModelPicker(vm: WalletUi) {
     val models = vm.mint?.models ?: emptyList()
     var open by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(expanded = open, onExpandedChange = { open = it }) {
@@ -164,7 +164,7 @@ private fun ModelPicker(vm: WalletViewModel) {
 }
 
 @Composable
-private fun ChatScreen(vm: WalletViewModel) = NeedsMint(vm) {
+private fun ChatScreen(vm: WalletUi) = NeedsMint(vm) {
     var prompt by rememberSaveable { mutableStateOf("") }
     var system by rememberSaveable { mutableStateOf("") }
     var showSystem by rememberSaveable { mutableStateOf(false) }
@@ -263,7 +263,7 @@ private fun DirectionPicker(dir: Direction, onChange: (Direction) -> Unit) {
 }
 
 @Composable
-private fun BuyScreen(vm: WalletViewModel) = NeedsMint(vm) {
+private fun BuyScreen(vm: WalletUi) = NeedsMint(vm) {
     val ctx = LocalContext.current
     var dir by rememberSaveable { mutableStateOf(Direction.INPUT) }
     var token by rememberSaveable { mutableStateOf("") }
@@ -292,7 +292,7 @@ private fun BuyScreen(vm: WalletViewModel) = NeedsMint(vm) {
 }
 
 @Composable
-private fun MintScreen(vm: WalletViewModel) {
+private fun MintScreen(vm: WalletUi) {
     val ctx = LocalContext.current
     var url by rememberSaveable { mutableStateOf(vm.mintUrl.ifBlank { "http://192.168.1.10:3338" }) }
     var receive by rememberSaveable { mutableStateOf("") }
@@ -303,10 +303,10 @@ private fun MintScreen(vm: WalletViewModel) {
         OutlinedTextField(url, { url = it }, label = { Text("Mint URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = !vm.busy, onClick = { vm.connect(url) }) { Text("Connect") }
-            OutlinedButton(enabled = !vm.busy && vm.wallet != null, onClick = { vm.refresh() }) { Text("Refresh") }
+            OutlinedButton(enabled = !vm.busy && vm.connected, onClick = { vm.refresh() }) { Text("Refresh") }
         }
         val m = vm.mint ?: return@Column
-        Card(colors = CardDefaults.cardColors()) {
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(m.name, style = MaterialTheme.typography.titleMedium)
                 Text(m.url, style = MaterialTheme.typography.bodySmall)
