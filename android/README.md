@@ -16,6 +16,17 @@ What it does:
   with the model's own tokenizer and chat template; that many input units and
   the whole cap in output units are paid; unused output comes back as change.
   Each answer shows what was paid, what came back, and the cost in msat.
+- **Privacy** (opt-in local inference): on first run the app asks whether to
+  set up local inference. Only if you say yes does it download Gemma 3 4B
+  (Q4_K_M, 2.5 GB, pinned revision, checked against its SHA-256); it is not in
+  the APK. The download uses Android's DownloadManager: optionally Wi-Fi only,
+  keeps going when the app is closed, resumes after the network drops. Once
+  it is ready, Chat splits each question on the phone (`deduce-core` planner
+  and scrubber over llama.cpp), pays for and sends each scrubbed fragment as
+  its own request, and stitches the answers on the phone. Fragments the planner
+  marks `local_only`, and `specific` ones unless you allow them, are answered on
+  the phone. The Privacy tab shows progress, turns splitting on or off, and
+  removes the model. Without it, chats go straight to the mint as before.
 
 Units live only in the app's private storage. Uninstalling deletes them, so send
 them out as a token first if you want to keep them.

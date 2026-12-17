@@ -9,6 +9,9 @@ use std::sync::Arc;
 use deduce_client::deduce_protocol::{Direction as PDirection, ModelId, TokenizerRef};
 use deduce_client::{Client, ClientError};
 
+mod split;
+pub use split::*;
+
 uniffi::setup_scaffolding!();
 
 /// Every failure reaches Kotlin as `DeduceException.Failed` whose `message`
@@ -117,6 +120,25 @@ pub struct ChatReply {
     pub problems: Vec<String>,
 }
 
+fn chat_reply(r: deduce_client::Reply, cost_msat: u64) -> ChatReply {
+    ChatReply {
+        content: r.content,
+        input_tokens: r.input_tokens,
+        output_tokens: r.output_tokens,
+        input_paid: r.input_paid,
+        output_paid: r.output_paid,
+        change: r.change,
+        input_change: r.input_change,
+        billed_prompt_tokens: r.bill.prompt_tokens,
+        cached_tokens: r.bill.cached_tokens,
+        billed_input: r.bill.input_units,
+        billed_output: r.bill.output_units,
+        count_exact: r.count.exact,
+        cost_msat,
+        problems: r.problems,
+    }
+}
+
 /// A bill that broke a mint's published rule.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct BillingFlag {
@@ -142,7 +164,7 @@ pub fn default_max_tokens() -> u32 {
 
 #[derive(uniffi::Object)]
 pub struct DeduceWallet {
-    inner: Client,
+    pub(crate) inner: Client,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -221,22 +243,7 @@ impl DeduceWallet {
         let r = self.inner.ask(&model, Client::messages(system.as_deref(), &prompt), max_tokens, None).await?;
         let info = self.inner.info().await?;
         let cost_msat = info.offer(&model).map(|o| deduce_billing::cost_msat(&r.bill, o)).unwrap_or(0);
-        Ok(ChatReply {
-            content: r.content,
-            input_tokens: r.input_tokens,
-            output_tokens: r.output_tokens,
-            input_paid: r.input_paid,
-            output_paid: r.output_paid,
-            change: r.change,
-            input_change: r.input_change,
-            billed_prompt_tokens: r.bill.prompt_tokens,
-            cached_tokens: r.bill.cached_tokens,
-            billed_input: r.bill.input_units,
-            billed_output: r.bill.output_units,
-            count_exact: r.count.exact,
-            cost_msat,
-            problems: r.problems,
-        })
+        Ok(chat_reply(r, cost_msat))
     }
 
     /// Bills that broke a mint's published rule: this mint's, or every

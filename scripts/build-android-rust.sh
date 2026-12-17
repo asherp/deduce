@@ -33,7 +33,10 @@ flags=()
 targets=()
 for a in $abis; do targets+=(-t "$a"); done
 
-cargo ndk "${targets[@]}" --platform 26 -o "$out/jniLibs" build "${flags[@]}" -p deduce-ffi
+# `local` builds llama.cpp in (the on-phone model), which links the NDK's
+# shared C++ runtime; --link-libcxx-shared copies libc++_shared.so next to
+# libdeduce_ffi.so so it ships in the APK.
+cargo ndk "${targets[@]}" --platform 26 --link-libcxx-shared -o "$out/jniLibs" build "${flags[@]}" -p deduce-ffi --features local
 
 # Bindings come from the library's embedded metadata; any ABI's .so works.
 first=$(echo "$abis" | awk '{print $1}')
@@ -42,6 +45,6 @@ cargo run -q -p deduce-ffi --features bindgen --bin uniffi-bindgen -- \
 # Strip after generating bindings (bindgen reads the symbol table).
 if [ "$profile" = "release" ]; then
   strip_bin=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-strip | head -1)
-  for a in $abis; do "$strip_bin" --strip-unneeded "$out/jniLibs/$a/libdeduce_ffi.so"; done
+  for a in $abis; do "$strip_bin" --strip-unneeded "$out/jniLibs/$a/libdeduce_ffi.so" "$out/jniLibs/$a/libc++_shared.so"; done
 fi
 echo "Rust core built into $out"
