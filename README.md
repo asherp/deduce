@@ -17,7 +17,8 @@ together on the phone. Design: `../Private inference design doc.md`.
 
 - Each model has two Cashu units, `<model>:in` and `<model>:out`, so two keysets per model
   (Cashu keysets carry exactly one unit).
-- One unit = `tokens_per_unit` model tokens; each mint sets its own `price_msat` per unit.
+- One unit = one model token (Cashu's power-of-two denominations cover any count exactly);
+  each mint sets its own price per unit as `msat_per_mtok` (msat per million tokens).
 - Client pays input for the counted prompt and output for `max_tokens`; unused output comes
   back as blinded change.
 
@@ -26,11 +27,11 @@ together on the phone. Design: `../Private inference design doc.md`.
 A node lists `accepted_mints` in its info: ordinary sat Cashu mints (e.g. ones Routstr providers
 accept). A buyer sends ecash from one of them plus blank outputs to `POST /v1/deduce/buy`; the
 node swaps the ecash into its own wallet at that mint (so it can't be spent twice), then signs
-floor(msat / price_msat) units of `<model>:in` or `<model>:out` onto the outputs. Everything
+floor(msat * 10^6 / msat_per_mtok) units of `<model>:in` or `<model>:out` onto the outputs. Everything
 checkable (mint listed, unit, outputs) is checked before the ecash is redeemed.
 
 Lightning is a later option: `PricedPayment` wraps any msat Lightning backend for NUT-04 quotes
-(N units -> invoice for N x `price_msat`); only a fake backend is wired (`--dev-fake-lightning`).
+(N tokens -> invoice for N x `msat_per_mtok` / 10^6 msat, rounded up); only a fake backend is wired (`--dev-fake-lightning`).
 
 ## Status
 

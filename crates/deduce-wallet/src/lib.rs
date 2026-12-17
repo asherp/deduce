@@ -17,7 +17,6 @@ use cdk_common::common::ProofInfo;
 use cdk_common::database::WalletDatabase;
 use cdk_common::dhke::construct_proofs;
 use deduce_core::transport::Transport;
-use deduce_protocol::accounting::units_for;
 use deduce_protocol::{
     API_PREFIX, BuyRequest, BuyResponse, ChatMessage, Direction, MintInfo, ModelId, ModelOffer, RedeemRequest, RedeemResponse,
 };
@@ -125,7 +124,7 @@ impl ModelAccount {
     pub async fn buy_with_ecash(&self, dir: Direction, payment_token: &str) -> Result<u64, WalletError> {
         let token = cdk::nuts::Token::from_str(payment_token).map_err(cdk::Error::from)?;
         let sat = u64::from(token.value().map_err(cdk::Error::from)?);
-        let max_units = deduce_protocol::units_for_msat(sat * 1000, self.offer.terms(dir).price_msat);
+        let max_units = deduce_protocol::units_for_msat(sat * 1000, self.offer.terms(dir).msat_per_mtok);
         let wallet = self.wallet(dir);
         let keyset = wallet.active_keyset().await?;
         // One blank per bit of the largest possible purchase.
@@ -155,25 +154,25 @@ impl ModelAccount {
     }
 
     /// [`Self::ask`] with the default output cap.
-    pub async fn ask_default(&self, messages: Vec<ChatMessage>, input_units: u64) -> Result<Answer, WalletError> {
-        self.ask(messages, input_units, self.default_max_tokens()).await
+    pub async fn ask_default(&self, messages: Vec<ChatMessage>, prompt_tokens: u64) -> Result<Answer, WalletError> {
+        self.ask(messages, prompt_tokens, self.default_max_tokens()).await
     }
 
-    /// Pay for and send one fragment. `input_units` covers the prompt as
+    /// Pay for and send one fragment. `prompt_tokens` (one input unit each) is the prompt as
     /// counted with the model's tokenizer; output is paid for `max_tokens`.
     pub async fn ask(
         &self,
         messages: Vec<ChatMessage>,
-        input_units: u64,
+        prompt_tokens: u64,
         max_tokens: u32,
     ) -> Result<Answer, WalletError> {
         if max_tokens > self.offer.max_output_tokens {
             return Err(WalletError::MaxTokens(max_tokens, self.offer.max_output_tokens));
         }
-        let output_units = units_for(u64::from(max_tokens), self.offer.output.tokens_per_unit)
-            .map_err(|e| WalletError::BadChange(e.to_string()))?;
+        // One unit per token: prepay the whole output cap.
+        let output_units = u64::from(max_tokens);
 
-        let input_token = self.input.prepare_send(Amount::from(input_units), SendOptions::default()).await?.confirm(None).await?.to_string();
+        let input_token = self.input.prepare_send(Amount::from(prompt_tokens), SendOptions::default()).await?.confirm(None).await?.to_string();
         let output_token = match self.output.prepare_send(Amount::from(output_units), SendOptions::default()).await {
             Ok(p) => p.confirm(None).await?.to_string(),
             Err(e) => {
@@ -209,7 +208,7 @@ impl ModelAccount {
         };
 
         let change_received = self.store_signed(&self.output, &resp.change, resp.change_amount, &blanks, &keyset.keys).await?;
-        Ok(Answer { content: resp.content, usage: resp.usage, input_paid: input_units, output_paid: output_units, change_received })
+        Ok(Answer { content: resp.content, usage: resp.usage, input_paid: prompt_tokens, output_paid: output_units, change_received })
     }
 
     /// Unblind signatures on blank outputs and add the proofs to `wallet`.

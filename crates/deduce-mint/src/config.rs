@@ -98,6 +98,6 @@ mod tests {
         let cfg: MintConfig = toml::from_str(include_str!("../mint.example.toml")).unwrap();
         let info = cfg.info();
         assert_eq!(info.offers.len(), 1);
-        assert_eq!(info.offers[0].output.price_msat, 30);
+        assert_eq!(info.offers[0].output.msat_per_mtok, 700_000);
     }
 }
