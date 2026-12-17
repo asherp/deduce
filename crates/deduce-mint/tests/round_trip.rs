@@ -49,6 +49,9 @@ async fn start(usage: Usage) -> Harness {
     let sat_mint = start_sat_mint().await;
 
     let mut config: MintConfig = toml::from_str(include_str!("../mint.example.toml")).unwrap();
+    // These tests bill from the upstream's usage report (no local tokenizer);
+    // tests/cache.rs covers the counted, cached path.
+    config.models[0].cache = None;
     config.accepted_mints = vec![AcceptedMint { url: sat_mint.clone(), unit: "sat".into() }];
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -122,6 +125,21 @@ async fn pay_proxy_and_change() {
 }
 
 #[tokio::test]
+async fn overpaid_input_comes_back_as_change() {
+    // The wallet estimated 200 prompt tokens; upstream counted 150.
+    let h = start(Usage { input_tokens: 150, output_tokens: 10 }).await;
+    buy(&h, Direction::Input, 300).await;
+    buy(&h, Direction::Output, 100).await;
+    let ans = h.account.ask(msg(), 200, 100).await.unwrap();
+    assert_eq!((ans.bill.input_units, ans.input_change_received), (150, 50));
+    assert_eq!(ans.bill.counted_by, deduce_protocol::CountedBy::Upstream);
+    assert_eq!(h.account.balance(Direction::Input).await.unwrap(), 150);
+    // Change proofs spend.
+    h.account.ask(msg(), 150, 50).await.unwrap();
+    assert_eq!(h.account.balance(Direction::Input).await.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn ecash_from_accepted_mint_buys_units() {
     let h = start(Usage::default()).await;
     // Example config: input 200 sat per million tokens, so 10 sat buys 50,000.
@@ -189,6 +207,7 @@ async fn spent_token_cannot_be_reused() {
         output_token: output,
         max_tokens: 10, // all used, so no change outputs needed
         change_outputs: vec![],
+        input_change_outputs: vec![],
     };
     let url = format!("{}{}/chat", h.account.mint_url, deduce_protocol::API_PREFIX);
     let http = reqwest::Client::new();

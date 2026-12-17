@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import uniffi.deduce_ffi.BillingFlag
 import uniffi.deduce_ffi.ChatReply
 import uniffi.deduce_ffi.DeduceException
 import uniffi.deduce_ffi.DeduceWallet
@@ -45,6 +46,8 @@ class WalletViewModel(app: Application) : AndroidViewModel(app), WalletUi {
     override var promptCount by mutableStateOf<PromptCount?>(null)
         private set
     override val history = mutableStateListOf<Exchange>()
+    override var flags by mutableStateOf<List<BillingFlag>>(emptyList())
+        private set
     override val connected: Boolean get() = wallet != null && mint != null
 
     private var countJob: Job? = null
@@ -88,12 +91,14 @@ class WalletViewModel(app: Application) : AndroidViewModel(app), WalletUi {
         prefs.edit().putString("mint_url", mintUrl).apply()
         if (info.models.none { it.model == model }) selectModel(info.models.firstOrNull()?.model ?: "")
         balances = w.balances()
+        flags = w.billingFlags(false)
     }
 
     override fun refresh() = run {
         val w = wallet ?: return@run
         mint = w.info(true)
         balances = w.balances()
+        flags = w.billingFlags(false)
     }
 
     override fun buy(model: String, direction: Direction, token: String, done: () -> Unit) = run {
@@ -131,6 +136,10 @@ class WalletViewModel(app: Application) : AndroidViewModel(app), WalletUi {
             try {
                 val r = w.ask(m, system.ifBlank { null }, prompt, maxTokens)
                 history.add(0, Exchange(m, prompt, r, null))
+                if (r.problems.isNotEmpty()) {
+                    flags = w.billingFlags(false)
+                    notice = "Billing mismatch: flagged against this mint"
+                }
                 done()
             } catch (e: DeduceException) {
                 history.add(0, Exchange(m, prompt, null, e.message))

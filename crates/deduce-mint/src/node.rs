@@ -2,6 +2,7 @@
 //! model, plus the deduce inference API on the same port.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
@@ -13,7 +14,8 @@ use cdk_common::nut00::KnownMethod;
 use cdk_common::nuts::{CurrencyUnit, PaymentMethod};
 use cdk_common::payment::DynMintPayment;
 use cdk_fake_wallet::FakeWallet;
-use deduce_protocol::Direction;
+use deduce_billing::{Biller, PromptCounter};
+use deduce_protocol::{Direction, ModelId, TokenizerRef};
 
 use crate::config::MintConfig;
 use crate::ledger::CdkLedger;
@@ -86,7 +88,41 @@ pub async fn app(
     upstream: Arc<dyn Upstream>,
     treasury: Arc<dyn Treasury>,
 ) -> Result<Router, String> {
+    Ok(app_with_state(config, mint, upstream, treasury).await?.0)
+}
+
+/// [`app`], plus the state behind it (e.g. to inspect the prefix logs).
+pub async fn app_with_state(
+    config: MintConfig,
+    mint: Arc<Mint>,
+    upstream: Arc<dyn Upstream>,
+    treasury: Arc<dyn Treasury>,
+) -> Result<(Router, Arc<AppState>), String> {
     let cashu = cdk_axum::create_mint_router(mint.clone(), vec!["bolt11".into()]).await.map_err(|e| e.to_string())?;
-    let state = Arc::new(AppState { config, ledger: Arc::new(CdkLedger { mint }), upstream, treasury });
-    Ok(cashu.merge(router(state)))
+    let billers = load_billers(&config).await?;
+    let state = Arc::new(AppState::new(config, Arc::new(CdkLedger { mint }), upstream, treasury, billers));
+    Ok((cashu.merge(router(state.clone())), state))
+}
+
+/// Prompt counters for the models the mint counts itself: from
+/// `tokenizer_dir`, or fetched from the hub into `tokenizer_cache`.
+pub async fn load_billers(config: &MintConfig) -> Result<HashMap<ModelId, Biller>, String> {
+    let http = reqwest::Client::new();
+    let mut out = HashMap::new();
+    for m in config.models.iter().filter(|m| m.counts_locally()) {
+        let counter = match (&m.tokenizer_dir, &m.tokenizer) {
+            (Some(dir), _) => PromptCounter::load(Path::new(dir)),
+            (None, TokenizerRef::HuggingFace { repo, revision }) => {
+                PromptCounter::fetch(&http, repo, revision.as_deref(), Path::new(&config.tokenizer_cache)).await
+            }
+            (None, _) => return Err(format!("{}: cache rules need a public tokenizer (hugging_face or tokenizer_dir)", m.model)),
+        }
+        .map_err(|e| format!("{}: {e}", m.model))?
+        .with_template(m.chat_template.clone());
+        if counter.template().is_none() {
+            return Err(format!("{}: no chat template; set chat_template", m.model));
+        }
+        out.insert(m.model.clone(), Biller::new(Arc::new(counter), m.cache.clone()));
+    }
+    Ok(out)
 }

@@ -1,5 +1,6 @@
 package app.deduce.wallet
 
+import uniffi.deduce_ffi.BillingFlag
 import uniffi.deduce_ffi.Direction
 import uniffi.deduce_ffi.MintSummary
 import uniffi.deduce_ffi.ModelBalance
@@ -20,6 +21,8 @@ interface WalletUi {
     var notice: String?
     val promptCount: PromptCount?
     val history: List<Exchange>
+    /** Bills from the current mint that broke its published rule. */
+    val flags: List<BillingFlag>
 
     fun balanceFor(m: String): ModelBalance? = balances.firstOrNull { it.model == m }
     fun maxOutputFor(m: String): UInt

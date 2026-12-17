@@ -1,16 +1,15 @@
-//! Counting a prompt in the model's own tokens before paying for it.
+//! Counting a prompt in the model's own tokens.
 //!
-//! Input units get no change, and a request that underpays input loses its
-//! tokens and its answer, so the wallet counts the prompt the way the server
-//! will: render the model's chat template (with the generation prompt) and
+//! Mint and wallet both count the prompt the way the model server will:
+//! render the model's chat template (with the generation prompt) and
 //! tokenize the result with the model's `tokenizer.json`. Special tokens in
 //! the rendered text, such as `<bos>` from `{{ bos_token }}`, count once,
 //! which matches a llama.cpp server that renders without BOS and adds it
 //! while tokenizing.
 //!
 //! When the mint's offer names no public tokenizer, or it cannot be fetched,
-//! [`estimate`] gives a deliberately high count instead: overpaying a few
-//! input units costs little, underpaying costs the whole request.
+//! [`estimate`] gives a deliberately high count instead: whatever the bill
+//! does not use comes back as input change.
 
 use std::path::{Path, PathBuf};
 
@@ -32,6 +31,7 @@ pub enum PromptError {
 }
 
 /// A model's tokenizer plus its chat template.
+#[derive(Clone)]
 pub struct PromptCounter {
     tokenizer: Tokenizer,
     template: Option<String>,
@@ -102,8 +102,28 @@ impl PromptCounter {
         Self::from_bytes(&tok, cfg.as_deref(), tmpl.as_deref())
     }
 
+    /// Use `template` instead of the one that ships with the tokenizer, e.g.
+    /// the one a mint publishes in its offer.
+    pub fn with_template(mut self, template: Option<String>) -> Self {
+        if template.is_some() {
+            self.template = template;
+        }
+        self
+    }
+
+    /// The chat template in use, if any.
+    pub fn template(&self) -> Option<&str> {
+        self.template.as_deref()
+    }
+
     /// The prompt as the model will see it.
     pub fn render(&self, messages: &[ChatMessage]) -> Result<String, PromptError> {
+        self.render_with(messages, true)
+    }
+
+    /// Render `messages`; `add_generation_prompt` false renders a finished
+    /// conversation (e.g. a prompt plus the reply to it).
+    pub fn render_with(&self, messages: &[ChatMessage], add_generation_prompt: bool) -> Result<String, PromptError> {
         let Some(template) = &self.template else {
             return Err(PromptError::Template("model has no chat template".into()));
         };
@@ -124,7 +144,7 @@ impl PromptCounter {
             .and_then(|t| {
                 t.render(context! {
                     messages => msgs,
-                    add_generation_prompt => true,
+                    add_generation_prompt => add_generation_prompt,
                     bos_token => self.bos_token.clone(),
                     eos_token => self.eos_token.clone(),
                 })
@@ -134,9 +154,14 @@ impl PromptCounter {
 
     /// Prompt tokens the server will count for `messages`.
     pub fn count(&self, messages: &[ChatMessage]) -> Result<u64, PromptError> {
-        let text = self.render(messages)?;
+        Ok(self.tokens(messages, true)?.len() as u64)
+    }
+
+    /// Token ids of `messages` rendered with the chat template.
+    pub fn tokens(&self, messages: &[ChatMessage], add_generation_prompt: bool) -> Result<Vec<u32>, PromptError> {
+        let text = self.render_with(messages, add_generation_prompt)?;
         let enc = self.tokenizer.encode(text, false).map_err(|e| PromptError::Tokenizer(e.to_string()))?;
-        Ok(enc.len() as u64)
+        Ok(enc.get_ids().to_vec())
     }
 
     /// Tokens in plain text, without template or special tokens.

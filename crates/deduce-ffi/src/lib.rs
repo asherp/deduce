@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use deduce_client::deduce_protocol::{Direction as PDirection, ModelId, TokenizerRef, msat_for_units};
+use deduce_client::deduce_protocol::{Direction as PDirection, ModelId, TokenizerRef};
 use deduce_client::{Client, ClientError};
 
 uniffi::setup_scaffolding!();
@@ -41,6 +41,16 @@ impl From<Direction> for PDirection {
     }
 }
 
+/// The mint's published cache rule for a model.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CacheTerms {
+    /// Input units per million cached tokens (100000 = a tenth).
+    pub cached_input_ppm: u32,
+    pub ttl_secs: u64,
+    pub block_tokens: u32,
+    pub min_prefix_tokens: u32,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ModelPrice {
     pub model: String,
@@ -50,6 +60,8 @@ pub struct ModelPrice {
     pub max_output_tokens: u32,
     /// Where the wallet gets the tokenizer, for display.
     pub tokenizer: String,
+    /// None: no cache discount.
+    pub cache: Option<CacheTerms>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -71,9 +83,14 @@ pub struct ModelBalance {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct PromptCount {
+    /// Input units paid up front (the whole prompt).
     pub tokens: u64,
     pub exact: bool,
     pub note: Option<String>,
+    /// Tokens the mint must bill as cached, by this wallet's own history.
+    pub cached: u64,
+    /// Input units the bill comes to at most; the rest comes back.
+    pub input_units: u64,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -83,10 +100,31 @@ pub struct ChatReply {
     pub output_tokens: u64,
     pub input_paid: u64,
     pub output_paid: u64,
+    /// Output units returned.
     pub change: u64,
+    /// Input units returned (cache discount, overcount).
+    pub input_change: u64,
+    /// The mint's bill: prompt tokens, how many at the cached rate, and the
+    /// units it kept.
+    pub billed_prompt_tokens: u64,
+    pub cached_tokens: u64,
+    pub billed_input: u64,
+    pub billed_output: u64,
     pub count_exact: bool,
     /// What the request cost at the mint's listed prices, in msat.
     pub cost_msat: u64,
+    /// Where the bill broke the mint's published rule; empty if it checks out.
+    pub problems: Vec<String>,
+}
+
+/// A bill that broke a mint's published rule.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct BillingFlag {
+    pub mint_url: String,
+    pub model: String,
+    /// Unix seconds.
+    pub at: u64,
+    pub problems: Vec<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -139,6 +177,12 @@ impl DeduceWallet {
                         TokenizerRef::Tiktoken { encoding } => format!("tiktoken {encoding}"),
                         TokenizerRef::UpstreamReported => "reported by upstream".into(),
                     },
+                    cache: o.cache.map(|c| CacheTerms {
+                        cached_input_ppm: c.cached_input_ppm,
+                        ttl_secs: c.ttl_secs,
+                        block_tokens: c.block_tokens,
+                        min_prefix_tokens: c.min_prefix_tokens,
+                    }),
                 })
                 .collect(),
             accepted_mints: i.accepted_mints.into_iter().map(|m| m.url).collect(),
@@ -162,7 +206,7 @@ impl DeduceWallet {
 
     pub async fn count_prompt(&self, model: String, system: Option<String>, prompt: String) -> Result<PromptCount, DeduceError> {
         let c = self.inner.count_prompt(&ModelId::new(model), &Client::messages(system.as_deref(), &prompt)).await?;
-        Ok(PromptCount { tokens: c.tokens, exact: c.exact, note: c.note })
+        Ok(PromptCount { tokens: c.tokens, exact: c.exact, note: c.note, cached: c.cached, input_units: c.input_units })
     }
 
     /// Pay for and send one prompt. `max_tokens` of None uses the default cap.
@@ -176,10 +220,7 @@ impl DeduceWallet {
         let model = ModelId::new(model);
         let r = self.inner.ask(&model, Client::messages(system.as_deref(), &prompt), max_tokens, None).await?;
         let info = self.inner.info().await?;
-        let cost_msat = info
-            .offer(&model)
-            .map(|o| msat_for_units(r.input_paid, o.input.msat_per_mtok) + msat_for_units(r.output_paid - r.change, o.output.msat_per_mtok))
-            .unwrap_or(0);
+        let cost_msat = info.offer(&model).map(|o| deduce_billing::cost_msat(&r.bill, o)).unwrap_or(0);
         Ok(ChatReply {
             content: r.content,
             input_tokens: r.input_tokens,
@@ -187,9 +228,26 @@ impl DeduceWallet {
             input_paid: r.input_paid,
             output_paid: r.output_paid,
             change: r.change,
+            input_change: r.input_change,
+            billed_prompt_tokens: r.bill.prompt_tokens,
+            cached_tokens: r.bill.cached_tokens,
+            billed_input: r.bill.input_units,
+            billed_output: r.bill.output_units,
             count_exact: r.count.exact,
             cost_msat,
+            problems: r.problems,
         })
+    }
+
+    /// Bills that broke a mint's published rule: this mint's, or every
+    /// mint's if `all_mints`.
+    pub async fn billing_flags(&self, all_mints: bool) -> Vec<BillingFlag> {
+        self.inner
+            .billing_flags(all_mints)
+            .await
+            .into_iter()
+            .map(|f| BillingFlag { mint_url: f.mint_url, model: f.model.to_string(), at: f.at, problems: f.problems })
+            .collect()
     }
 
     /// Take units out as a token, to move them to another wallet.

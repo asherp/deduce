@@ -27,3 +27,15 @@ tokenizer = { kind = "hugging_face", repo = "Qwen/Qwen3-32B" }
 # ~180 / ~620 sat per million. These add roughly 10% on top.
 input = { msat_per_mtok = 200_000 }    # 200 sat per million input tokens
 output = { msat_per_mtok = 700_000 }   # 700 sat per million output tokens
+
+# Cached input: a prompt whose opening blocks this mint served for this
+# model in the last ttl_secs is billed at cached_input_ppm (input units per
+# million cached tokens). The mint bills by this rule, not by what its
+# upstream really had cached, so wallets can check every bill. Needs the
+# tokenizer above: the mint counts and hashes prompts itself. The wallet
+# pays the whole prompt in input units; the discount comes back as change.
+[models.cache]
+cached_input_ppm = 100_000   # a cached token costs a tenth
+ttl_secs = 300
+block_tokens = 16
+min_prefix_tokens = 32

@@ -12,8 +12,9 @@
 //! get a sat token to paste into "Buy".
 //!
 //! The model is fake unless DEDUCE_UPSTREAM_URL names an OpenAI-compatible
-//! server (e.g. `python -m llama_cpp.server`); the fake reports 1 input
-//! token per request, so any honest prompt count pays enough.
+//! server (e.g. `python -m llama_cpp.server`). Both models publish cache
+//! rules, so the node fetches their tokenizers from the Hugging Face hub at
+//! start and bills prompts by its own count.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -47,6 +48,7 @@ max_output_tokens = 2048
 tokenizer = { kind = "hugging_face", repo = "Qwen/Qwen3-0.6B" }
 input = { msat_per_mtok = 200_000 }
 output = { msat_per_mtok = 700_000 }
+cache = { cached_input_ppm = 100_000, ttl_secs = 300, block_tokens = 16, min_prefix_tokens = 32 }
 
 [[models]]
 model = "gemma3-4b"
@@ -55,6 +57,7 @@ max_output_tokens = 512
 tokenizer = { kind = "hugging_face", repo = "unsloth/gemma-3-4b-it" }
 input = { msat_per_mtok = 80_000 }
 output = { msat_per_mtok = 300_000 }
+cache = { cached_input_ppm = 100_000, ttl_secs = 300, block_tokens = 16, min_prefix_tokens = 32 }
 "#;
 
 /// Answers every prompt with a fixed line, so the wallet's payment and

@@ -12,15 +12,19 @@ pub mod pricing;
 pub mod treasury;
 pub mod upstream;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use deduce_billing::{Biller, PrefixLog};
 use deduce_protocol::accounting::{self, AccountingError};
 use deduce_protocol::{
-    API_PREFIX, BuyRequest, BuyResponse, Direction, MintInfo, RedeemRequest, RedeemResponse, units_for_msat,
+    API_PREFIX, Bill, BuyRequest, BuyResponse, CountedBy, Direction, MintInfo, ModelId, RedeemRequest, RedeemResponse,
+    units_for_msat,
 };
 use thiserror::Error;
 
@@ -34,6 +38,38 @@ pub struct AppState {
     pub ledger: Arc<dyn Ledger>,
     pub upstream: Arc<dyn Upstream>,
     pub treasury: Arc<dyn Treasury>,
+    /// Prompt counters for models the mint counts itself.
+    pub billers: HashMap<ModelId, Biller>,
+    /// Prefixes served per model, for the cache rule. Shared by all users.
+    pub prefix_logs: Mutex<HashMap<ModelId, PrefixLog>>,
+}
+
+impl AppState {
+    pub fn new(
+        config: MintConfig,
+        ledger: Arc<dyn Ledger>,
+        upstream: Arc<dyn Upstream>,
+        treasury: Arc<dyn Treasury>,
+        billers: HashMap<ModelId, Biller>,
+    ) -> Self {
+        Self { config, ledger, upstream, treasury, billers, prefix_logs: Mutex::default() }
+    }
+
+    /// The info document, with the chat template each counted model is
+    /// rendered with, so wallets count the same way.
+    pub fn info(&self) -> MintInfo {
+        let mut info = self.config.info();
+        for o in &mut info.offers {
+            if let Some(b) = self.billers.get(&o.model) {
+                o.chat_template = b.counter().template().map(str::to_string);
+            }
+        }
+        info
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 #[derive(Debug, Error)]
@@ -46,6 +82,8 @@ pub enum RedeemError {
     Ledger(#[from] LedgerError),
     #[error(transparent)]
     Accounting(#[from] AccountingError),
+    #[error("cannot count prompt: {0}")]
+    Prompt(String),
     #[error("upstream error: {0}")]
     Upstream(String),
     #[error(transparent)]
@@ -58,7 +96,7 @@ impl RedeemError {
     fn status(&self) -> StatusCode {
         match self {
             RedeemError::UnknownModel => StatusCode::NOT_FOUND,
-            RedeemError::MaxTokens(..) => StatusCode::BAD_REQUEST,
+            RedeemError::MaxTokens(..) | RedeemError::Prompt(_) => StatusCode::BAD_REQUEST,
             RedeemError::Ledger(_) | RedeemError::Accounting(_) => StatusCode::PAYMENT_REQUIRED,
             RedeemError::Upstream(_) | RedeemError::Treasury(TreasuryError::Redeem(_)) => StatusCode::BAD_GATEWAY,
             RedeemError::Treasury(_) | RedeemError::TooSmall { .. } => StatusCode::PAYMENT_REQUIRED,
@@ -75,7 +113,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 }
 
 async fn info(State(s): State<Arc<AppState>>) -> Json<MintInfo> {
-    Json(s.config.info())
+    Json(s.info())
 }
 
 async fn chat(
@@ -114,9 +152,15 @@ pub async fn buy(s: &AppState, req: BuyRequest) -> Result<BuyResponse, RedeemErr
     Ok(BuyResponse { units, paid_msat, signatures })
 }
 
-/// Pay, proxy, settle. Input is checked against the upstream usage report
-/// (the mint's accounting is trusted, per the design); a pre-call count with
-/// the model's tokenizer can be added where one is public.
+/// Pay, proxy, settle.
+///
+/// Where the mint counts prompts itself (a public tokenizer), the bill is
+/// fixed before the upstream call by the shared rule in `deduce-billing`:
+/// the prompt's tokens, minus the cached prefix at the published rate. An
+/// underpaid prompt is refused before anything is spent. Otherwise input is
+/// billed from the upstream's usage report (the mint's accounting is
+/// trusted, per the design). Either way, unused input and output come back
+/// as change.
 pub async fn redeem(s: &AppState, req: RedeemRequest) -> Result<RedeemResponse, RedeemError> {
     let m = s.config.model(&req.model).ok_or(RedeemError::UnknownModel)?;
     if req.max_tokens > m.max_output_tokens {
@@ -124,6 +168,21 @@ pub async fn redeem(s: &AppState, req: RedeemRequest) -> Result<RedeemResponse, 
     }
     let in_unit = Direction::Input.unit_for(&m.model);
     let out_unit = Direction::Output.unit_for(&m.model);
+
+    // The request's time for the cache rule is when it arrived.
+    let now = unix_now();
+    let biller = s.billers.get(&m.model);
+    let prepared = match biller {
+        Some(b) => Some(b.prepare(&req.messages).map_err(|e| RedeemError::Prompt(e.to_string()))?),
+        None => None,
+    };
+    let cached = match (biller, &prepared) {
+        (Some(b), Some(p)) => {
+            let logs = s.prefix_logs.lock().expect("prefix log lock");
+            logs.get(&m.model).map_or(0, |log| b.cached(log, p, now, 0))
+        }
+        _ => 0,
+    };
 
     let input = s.ledger.reserve(&req.input_token, &in_unit).await?;
     let output = match s.ledger.reserve(&req.output_token, &out_unit).await {
@@ -138,8 +197,13 @@ pub async fn redeem(s: &AppState, req: RedeemRequest) -> Result<RedeemResponse, 
         s.ledger.release(&output).await
     };
 
-    // Output cap must be paid in full before calling upstream.
-    if let Err(e) = accounting::check_output_cap(req.max_tokens, output.value) {
+    // Output cap, and input where it is known up front, must be paid in
+    // full before calling upstream.
+    let upfront = accounting::check_output_cap(req.max_tokens, output.value).and_then(|()| match (biller, &prepared) {
+        (Some(b), Some(p)) => accounting::settle_input(input.value, b.bill(p, cached, 0).input_units).map(|_| ()),
+        _ => Ok(()),
+    });
+    if let Err(e) = upfront {
         release_both().await?;
         return Err(e.into());
     }
@@ -156,13 +220,47 @@ pub async fn redeem(s: &AppState, req: RedeemRequest) -> Result<RedeemResponse, 
     // client underpaid input; the answer is withheld.
     s.ledger.commit(&input).await?;
     s.ledger.commit(&output).await?;
-    accounting::check_payment(usage.input_tokens, input.value, req.max_tokens, output.value)?;
-    let settled = accounting::settle_output(output.value, usage.output_tokens, req.max_tokens)?;
-    let change = if settled.change > 0 {
-        s.ledger.sign_change(&out_unit, settled.change, &req.change_outputs).await?
-    } else {
-        Vec::new()
+    let out = accounting::settle_output(output.value, usage.output_tokens, req.max_tokens)?;
+    let bill = match (biller, &prepared) {
+        (Some(b), Some(p)) => {
+            if usage.input_tokens != p.prompt_tokens {
+                tracing::warn!(model = %m.model, ours = p.prompt_tokens, upstream = usage.input_tokens, "prompt count differs from upstream; billing ours");
+            }
+            let served = b.served(&req.messages, p, &content);
+            if let Some(rules) = b.rules() {
+                let mut logs = s.prefix_logs.lock().expect("prefix log lock");
+                let log = logs.entry(m.model.clone()).or_default();
+                log.record(&served, now);
+                if log.len() > 100_000 {
+                    log.prune(now, rules.ttl_secs);
+                }
+            }
+            b.bill(p, cached, out.spent)
+        }
+        _ => Bill {
+            prompt_tokens: usage.input_tokens,
+            cached_tokens: 0,
+            input_units: usage.input_tokens,
+            output_units: out.spent,
+            counted_by: CountedBy::Upstream,
+        },
     };
-    Ok(RedeemResponse { content, usage, change_amount: settled.change, change })
-}
+    let inp = accounting::settle_input(input.value, bill.input_units)?;
 
+    // A client that sends no blank input outputs forgoes input change.
+    let (inp_change, input_change) = if req.input_change_outputs.is_empty() {
+        (0, Vec::new())
+    } else {
+        (inp.change, s.ledger.sign_change(&in_unit, inp.change, &req.input_change_outputs).await?)
+    };
+    let change = s.ledger.sign_change(&out_unit, out.change, &req.change_outputs).await?;
+    Ok(RedeemResponse {
+        content,
+        usage,
+        bill,
+        change_amount: out.change,
+        change,
+        input_change_amount: inp_change,
+        input_change,
+    })
+}

@@ -169,6 +169,8 @@ mod tests {
                     input: terms.clone(),
                     output: terms,
                     max_output_tokens: 4096,
+                    chat_template: None,
+                    cache: None,
                 }],
             },
         }

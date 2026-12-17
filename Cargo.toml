@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/deduce-protocol", "crates/deduce-core", "crates/deduce-wallet", "crates/deduce-mint", "crates/deduce-client", "crates/deduce-cli", "crates/deduce-ffi"]
+members = ["crates/deduce-protocol", "crates/deduce-billing", "crates/deduce-core", "crates/deduce-wallet", "crates/deduce-mint", "crates/deduce-client", "crates/deduce-cli", "crates/deduce-ffi"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ rust-version = "1.85"
 [workspace.dependencies]
 deduce-protocol = { path = "crates/deduce-protocol" }
 deduce-core = { path = "crates/deduce-core" }
+deduce-billing = { path = "crates/deduce-billing" }
 cashu = { version = "0.18.8", default-features = false, features = ["wallet", "mint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

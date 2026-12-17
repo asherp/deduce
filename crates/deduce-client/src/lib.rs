@@ -10,28 +10,38 @@
 //! - `wallet.sqlite`: the CDK wallet store (proofs for every
 //!   `<model>:in` / `<model>:out` unit, at every mint this wallet has used).
 //! - `tokenizers/`: cached `tokenizer.json` and chat templates.
+//! - `prefix-log.json` and `billing-flags.json`: see [`ledger`]. Every bill
+//!   is recomputed with the shared rule in `deduce-billing` and checked
+//!   against the change that came back.
 //!
 //! Switching mints is opening a new `Client` on the same directory: the
 //! store keys proofs by mint and unit, so balances at other mints stay.
 
-pub mod prompt;
+pub mod ledger;
+
+/// Prompt counting, shared with the mint.
+pub use deduce_billing::prompt;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use cdk::Amount;
 use cdk::nuts::Token;
 use cdk::wallet::{ReceiveOptions, SendOptions};
 use cdk_sqlite::WalletSqliteDatabase;
+use deduce_billing::{Biller, CLOCK_SLACK_SECS, Expected, Prepared};
 use deduce_core::transport::Transport;
-use deduce_protocol::{API_PREFIX, ChatMessage, Direction, MintInfo, ModelId, Role};
+use deduce_protocol::accounting::input_units;
+use deduce_protocol::{API_PREFIX, Bill, ChatMessage, Direction, MintInfo, ModelId, ModelOffer, Role};
 use deduce_wallet::{ModelAccount, WalletError, http_client};
 use tokio::sync::Mutex;
 
 pub use deduce_protocol;
 pub use deduce_wallet::DEFAULT_MAX_TOKENS;
+pub use ledger::BillingFlag;
 pub use prompt::PromptCounter;
 
 #[derive(Debug, thiserror::Error)]
@@ -64,15 +74,22 @@ pub struct Balance {
     pub output: u64,
 }
 
-/// How many input units a prompt needs.
+/// A prompt counted, and what it should cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptCount {
+    /// Input units paid up front: the whole prompt at the uncached rate.
     pub tokens: u64,
     /// True when counted with the model's tokenizer and chat template; false
     /// for a deliberately high estimate.
     pub exact: bool,
     /// Why the count is an estimate, if it is.
     pub note: Option<String>,
+    /// Prompt tokens the mint must bill as cached, by this wallet's own
+    /// history with it. The mint may grant more (other users), never fewer.
+    pub cached: u64,
+    /// Input units the bill should come to at most; the rest of `tokens`
+    /// comes back as change.
+    pub input_units: u64,
 }
 
 /// One answered request and what it cost.
@@ -87,7 +104,14 @@ pub struct Reply {
     pub output_paid: u64,
     /// Output units returned as blinded change.
     pub change: u64,
+    /// Input units returned as blinded change.
+    pub input_change: u64,
+    /// What the mint says it charged.
+    pub bill: Bill,
     pub count: PromptCount,
+    /// Where the bill broke the mint's published rule. Each is also saved
+    /// as a [`BillingFlag`] against the mint.
+    pub problems: Vec<String>,
 }
 
 pub struct Client {
@@ -98,6 +122,17 @@ pub struct Client {
     http: reqwest::Client,
     info: Mutex<Option<MintInfo>>,
     counters: Mutex<HashMap<String, Arc<PromptCounter>>>,
+    ledger: Mutex<ledger::LocalLedger>,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// A prompt counted for one request.
+struct Counted {
+    count: PromptCount,
+    prepared: Option<(Biller, Prepared)>,
 }
 
 impl Client {
@@ -116,12 +151,13 @@ impl Client {
         let store = WalletSqliteDatabase::new(db_path.to_string_lossy().as_ref()).await.map_err(|e| ClientError::Store(e.to_string()))?;
         Ok(Self {
             mint_url,
-            data_dir,
+            data_dir: data_dir.clone(),
             seed,
             store: Arc::new(store),
             http: http_client(transport)?,
             info: Mutex::new(None),
             counters: Mutex::new(HashMap::new()),
+            ledger: Mutex::new(ledger::LocalLedger::new(&data_dir)),
         })
     }
 
@@ -180,48 +216,78 @@ impl Client {
         Ok(self.account(model).await?.buy_with_ecash(dir, token).await?)
     }
 
-    /// Input units `messages` need on `model`.
+    /// Count `messages` on `model` and predict the input bill from this
+    /// wallet's history with the mint.
     pub async fn count_prompt(&self, model: &ModelId, messages: &[ChatMessage]) -> Result<PromptCount> {
-        let info = self.info().await?;
-        let offer = info.offer(model).ok_or_else(|| ClientError::NoOffer(model.to_string()))?;
-        let Some((repo, rev)) = prompt::hub_repo(&offer.tokenizer) else {
-            return Ok(PromptCount {
-                tokens: prompt::estimate(messages),
-                exact: false,
-                note: Some("the mint lists no public tokenizer for this model".into()),
-            });
-        };
-        let key = format!("{repo}@{}", rev.unwrap_or("main"));
-        let counter = {
-            let mut cache = self.counters.lock().await;
-            match cache.get(&key) {
-                Some(c) => Ok(c.clone()),
-                None => match PromptCounter::fetch(&self.http, repo, rev, &self.data_dir.join("tokenizers")).await {
-                    Ok(c) => {
-                        let c = Arc::new(c);
-                        cache.insert(key, c.clone());
-                        Ok(c)
-                    }
-                    Err(e) => Err(e),
-                },
-            }
-        };
-        let counted = counter.and_then(|c| c.count(messages));
-        Ok(match counted {
-            Ok(tokens) => PromptCount { tokens, exact: true, note: None },
-            Err(e) => PromptCount { tokens: prompt::estimate(messages), exact: false, note: Some(e.to_string()) },
-        })
+        Ok(self.count(model, messages, unix_now()).await?.count)
     }
 
-    /// Count, pay for and send one request. `max_tokens` defaults to
-    /// [`DEFAULT_MAX_TOKENS`] (or the mint's limit if lower); unused output
-    /// comes back as change. `prompt_tokens` overrides the count.
+    async fn counter(&self, offer: &ModelOffer) -> std::result::Result<Option<Arc<PromptCounter>>, prompt::PromptError> {
+        let Some((repo, rev)) = prompt::hub_repo(&offer.tokenizer) else {
+            return Ok(None);
+        };
+        let key = format!("{repo}@{}", rev.unwrap_or("main"));
+        let mut cache = self.counters.lock().await;
+        if let Some(c) = cache.get(&key) {
+            return Ok(Some(c.clone()));
+        }
+        let c = Arc::new(PromptCounter::fetch(&self.http, repo, rev, &self.data_dir.join("tokenizers")).await?);
+        cache.insert(key, c.clone());
+        Ok(Some(c))
+    }
+
+    async fn count(&self, model: &ModelId, messages: &[ChatMessage], now: u64) -> Result<Counted> {
+        let info = self.info().await?;
+        let offer = info.offer(model).ok_or_else(|| ClientError::NoOffer(model.to_string()))?;
+        let estimate = |note: String| {
+            let tokens = prompt::estimate(messages);
+            Counted { count: PromptCount { tokens, exact: false, note: Some(note), cached: 0, input_units: tokens }, prepared: None }
+        };
+        let counter = match self.counter(offer).await {
+            Ok(Some(c)) => c,
+            Ok(None) => return Ok(estimate("the mint lists no public tokenizer for this model".into())),
+            Err(e) => return Ok(estimate(e.to_string())),
+        };
+        // Render with the template the mint publishes, so both sides count alike.
+        let counter = match &offer.chat_template {
+            Some(t) if counter.template() != Some(t.as_str()) => {
+                Arc::new((*counter).clone().with_template(Some(t.clone())))
+            }
+            _ => counter,
+        };
+        let biller = Biller::new(counter, offer.cache.clone());
+        let prepared = match biller.prepare(messages) {
+            Ok(p) => p,
+            Err(e) => return Ok(estimate(e.to_string())),
+        };
+        let log = self.ledger.lock().await.prefix_log(&self.mint_url, model);
+        let cached = biller.cached(&log, &prepared, now, CLOCK_SLACK_SECS);
+        let count = PromptCount {
+            tokens: prepared.prompt_tokens,
+            exact: true,
+            note: None,
+            cached,
+            input_units: input_units(prepared.prompt_tokens, cached, offer.cache.as_ref()),
+        };
+        Ok(Counted { count, prepared: Some((biller, prepared)) })
+    }
+
+    /// Count, pay for and send one request, then check the bill. Input is
+    /// paid for the whole prompt; the cache discount and any overcount come
+    /// back as input change. `max_tokens` defaults to [`DEFAULT_MAX_TOKENS`]
+    /// (or the mint's limit if lower); unused output comes back as change.
+    /// `prompt_tokens` overrides the count (and skips the prompt check).
     pub async fn ask(&self, model: &ModelId, messages: Vec<ChatMessage>, max_tokens: Option<u32>, prompt_tokens: Option<u64>) -> Result<Reply> {
         let acct = self.account(model).await?;
-        let count = match prompt_tokens {
-            Some(tokens) => PromptCount { tokens, exact: true, note: Some("set by hand".into()) },
-            None => self.count_prompt(model, &messages).await?,
+        let sent_at = unix_now();
+        let counted = match prompt_tokens {
+            Some(tokens) => Counted {
+                count: PromptCount { tokens, exact: true, note: Some("set by hand".into()), cached: 0, input_units: tokens },
+                prepared: None,
+            },
+            None => self.count(model, &messages, sent_at).await?,
         };
+        let count = counted.count;
         let max_tokens = max_tokens.unwrap_or_else(|| acct.default_max_tokens());
         if max_tokens > acct.offer.max_output_tokens {
             return Err(WalletError::MaxTokens(max_tokens, acct.offer.max_output_tokens).into());
@@ -236,7 +302,26 @@ impl Client {
                 "output cap {max_tokens} needs {max_tokens} {model} output units, wallet has {have_out}; lower the cap or buy more"
             )));
         }
-        let a = acct.ask(messages, count.tokens, max_tokens).await?;
+        let a = acct.ask(messages.clone(), count.tokens, max_tokens).await?;
+
+        let expected = Expected {
+            prompt_tokens: counted.prepared.as_ref().map(|(_, p)| p.prompt_tokens),
+            min_cached: count.cached,
+            input_paid: a.input_paid,
+            output_paid: a.output_paid,
+            max_tokens,
+        };
+        let problems = deduce_billing::check(&expected, acct.offer.cache.as_ref(), &a.bill, a.input_change_received, a.change_received);
+        {
+            let ledger = self.ledger.lock().await;
+            if let (Some((biller, prepared)), Some(rules)) = (&counted.prepared, &acct.offer.cache) {
+                let served = biller.served(&messages, prepared, &a.content);
+                ledger.record(&self.mint_url, model, &served, sent_at, rules.ttl_secs)?;
+            }
+            if !problems.is_empty() {
+                ledger.flag(BillingFlag { mint_url: self.mint_url.clone(), model: model.clone(), at: sent_at, problems: problems.clone() })?;
+            }
+        }
         Ok(Reply {
             content: a.content,
             input_tokens: a.usage.input_tokens,
@@ -244,8 +329,16 @@ impl Client {
             input_paid: a.input_paid,
             output_paid: a.output_paid,
             change: a.change_received,
+            input_change: a.input_change_received,
+            bill: a.bill,
             count,
+            problems,
         })
+    }
+
+    /// Bills from this mint (or every mint) that broke the published rule.
+    pub async fn billing_flags(&self, all_mints: bool) -> Vec<BillingFlag> {
+        self.ledger.lock().await.flags((!all_mints).then_some(self.mint_url.as_str()))
     }
 
     /// A single-turn prompt with an optional system message.

@@ -3,8 +3,9 @@
 //! Holds two CDK wallets, one per unit (`<model>:in`, `<model>:out`). Units
 //! are bought ahead of time, so buying and spending are separate events
 //! that the mint cannot link (blind signatures). Each request carries its
-//! own tokens and blank outputs; unused output units come back as blinded
-//! change and go straight into the local store, with no extra round trip.
+//! own tokens and blank outputs; unused input and output units come back as
+//! blinded change and go straight into the local store, with no extra round
+//! trip.
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -66,9 +67,14 @@ pub fn http_client(t: &Transport) -> Result<reqwest::Client, WalletError> {
 pub struct Answer {
     pub content: String,
     pub usage: deduce_protocol::Usage,
+    /// What the mint says it charged.
+    pub bill: deduce_protocol::Bill,
     pub input_paid: u64,
     pub output_paid: u64,
+    /// Output units returned.
     pub change_received: u64,
+    /// Input units returned.
+    pub input_change_received: u64,
 }
 
 pub struct ModelAccount {
@@ -175,8 +181,10 @@ impl ModelAccount {
         self.ask(messages, prompt_tokens, self.default_max_tokens()).await
     }
 
-    /// Pay for and send one fragment. `prompt_tokens` (one input unit each) is the prompt as
-    /// counted with the model's tokenizer; output is paid for `max_tokens`.
+    /// Pay for and send one fragment. `prompt_tokens` input units are paid:
+    /// the prompt as counted with the model's tokenizer (or an estimate);
+    /// whatever the bill does not use, such as the cache discount, comes
+    /// back as input change. Output is paid for `max_tokens`.
     pub async fn ask(
         &self,
         messages: Vec<ChatMessage>,
@@ -200,6 +208,8 @@ impl ModelAccount {
 
         let keyset = self.output.active_keyset().await?;
         let blanks = PreMintSecrets::blank(keyset.id, Amount::from(output_units)).map_err(cdk::Error::from)?;
+        let in_keyset = self.input.active_keyset().await?;
+        let in_blanks = PreMintSecrets::blank(in_keyset.id, Amount::from(prompt_tokens.max(1))).map_err(cdk::Error::from)?;
         let req = RedeemRequest {
             model: self.offer.model.clone(),
             messages,
@@ -207,6 +217,7 @@ impl ModelAccount {
             output_token: output_token.clone(),
             max_tokens,
             change_outputs: blanks.blinded_messages(),
+            input_change_outputs: in_blanks.blinded_messages(),
         };
 
         let resp = self.http.post(format!("{}{API_PREFIX}/chat", self.mint_url)).json(&req).send().await;
@@ -225,7 +236,17 @@ impl ModelAccount {
         };
 
         let change_received = self.store_signed(&self.output, &resp.change, resp.change_amount, &blanks, &keyset.keys).await?;
-        Ok(Answer { content: resp.content, usage: resp.usage, input_paid: prompt_tokens, output_paid: output_units, change_received })
+        let input_change_received =
+            self.store_signed(&self.input, &resp.input_change, resp.input_change_amount, &in_blanks, &in_keyset.keys).await?;
+        Ok(Answer {
+            content: resp.content,
+            usage: resp.usage,
+            bill: resp.bill,
+            input_paid: prompt_tokens,
+            output_paid: output_units,
+            change_received,
+            input_change_received,
+        })
     }
 
     /// Unblind signatures on blank outputs and add the proofs to `wallet`.
