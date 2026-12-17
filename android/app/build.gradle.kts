@@ -19,12 +19,24 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
+    // CI sets DEDUCE_KEYSTORE (+ password, alias, key password env vars) from
+    // repo secrets so every release build has the same signature and updates
+    // in place. Without it, release builds use the debug key.
+    val releaseKeystore = System.getenv("DEDUCE_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() }
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = System.getenv("DEDUCE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("DEDUCE_KEY_ALIAS")
+                keyPassword = System.getenv("DEDUCE_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Signed with the debug key so `assembleRelease` installs as-is.
-            // Use your own key before sharing the APK.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {
