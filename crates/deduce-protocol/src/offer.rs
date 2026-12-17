@@ -61,14 +61,14 @@ pub enum TokenizerRef {
     UpstreamReported,
 }
 
-/// Terms for one unit (one keyset) of a model.
+/// Terms for one unit (one keyset) of a model. One unit is one model
+/// token; Cashu's power-of-two denominations cover any count exactly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitTerms {
-    /// How many model tokens one ecash unit covers.
-    pub tokens_per_unit: u32,
-    /// The mint's price for one unit, in millisatoshis. Each mint sets its
-    /// own markup.
-    pub price_msat: u64,
+    /// The mint's price per million tokens, in millisatoshis. Each mint
+    /// sets its own markup. Per million so cheap models can be priced
+    /// below 1 msat per token.
+    pub msat_per_mtok: u64,
     /// Active Cashu keyset ids for this unit (hex), if already created.
     #[serde(default)]
     pub keyset_ids: Vec<String>,
@@ -128,9 +128,17 @@ fn sat() -> String {
     "sat".into()
 }
 
-/// Units bought for `paid_msat`, rounding down. The remainder is the mint's.
-pub fn units_for_msat(paid_msat: u64, price_msat: u64) -> u64 {
-    paid_msat.checked_div(price_msat).unwrap_or(0)
+/// Units (tokens) bought for `paid_msat`, rounding down. The remainder is
+/// the mint's.
+pub fn units_for_msat(paid_msat: u64, msat_per_mtok: u64) -> u64 {
+    let units = (u128::from(paid_msat) * 1_000_000).checked_div(u128::from(msat_per_mtok)).unwrap_or(0);
+    u64::try_from(units).unwrap_or(u64::MAX)
+}
+
+/// Price of `units` tokens in msat, rounding up.
+pub fn msat_for_units(units: u64, msat_per_mtok: u64) -> u64 {
+    let msat = (u128::from(units) * u128::from(msat_per_mtok)).div_ceil(1_000_000);
+    u64::try_from(msat).unwrap_or(u64::MAX)
 }
 
 impl MintInfo {

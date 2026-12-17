@@ -152,8 +152,7 @@ mod tests {
 
     fn mint(url: &str, operator: &str, trusted: bool) -> KnownMint {
         let terms = UnitTerms {
-            tokens_per_unit: 100,
-            price_msat: 10,
+            msat_per_mtok: 100_000,
             keyset_ids: vec![],
         };
         KnownMint {

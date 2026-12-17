@@ -8,7 +8,8 @@ db_path = "deduce-mint.sqlite"
 seed_path = "deduce-mint.seed"     # keep secret; mint keys derive from it
 treasury_db_path = "deduce-treasury.sqlite"  # wallet for ecash received from accepted mints
 
-# Ecash from these mints buys inference units. Units bought = msat paid / price_msat.
+# Ecash from these mints buys inference units. One unit = one model token;
+# tokens bought = msat paid * 1,000,000 / msat_per_mtok.
 [[accepted_mints]]
 url = "https://mint.minibits.cash/Bitcoin"
 unit = "sat"
@@ -22,5 +23,5 @@ model = "qwen3-32b"                      # name clients see; lowercase
 upstream_model = "qwen/qwen3-32b"        # name sent upstream
 max_output_tokens = 4096
 tokenizer = { kind = "hugging_face", repo = "Qwen/Qwen3-32B" }
-input = { tokens_per_unit = 100, price_msat = 8 }
-output = { tokens_per_unit = 100, price_msat = 30 }
+input = { msat_per_mtok = 80_000 }     # 80 sat per million input tokens
+output = { msat_per_mtok = 300_000 }   # 300 sat per million output tokens

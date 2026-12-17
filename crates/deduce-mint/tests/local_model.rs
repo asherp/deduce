@@ -30,14 +30,13 @@ use deduce_mint::config::MintConfig;
 use deduce_mint::node::{Payments, app, build_mint};
 use deduce_mint::treasury::EcashTreasury;
 use deduce_mint::upstream::OpenAiCompatible;
-use deduce_protocol::accounting::units_for;
 use deduce_protocol::{AcceptedMint, ChatMessage, Direction, ModelId, Role};
 use deduce_wallet::{DEFAULT_MAX_TOKENS, ModelAccount, WalletError, http_client};
 
 mod common;
 use common::{funded_sat_wallet, start_sat_mint};
 
-/// Small units (10 tokens each) so rounding and change are visible.
+/// One unit = one token. Prices per million tokens.
 const CONFIG: &str = r#"
 listen = "127.0.0.1:0"
 name = "gemma test node"
@@ -49,8 +48,8 @@ model = "gemma3-4b"
 upstream_model = "gemma-3-4b-it"
 max_output_tokens = 512
 tokenizer = { kind = "hugging_face", repo = "google/gemma-3-4b-it" }
-input = { tokens_per_unit = 10, price_msat = 8 }
-output = { tokens_per_unit = 10, price_msat = 30 }
+input = { msat_per_mtok = 80_000 }
+output = { msat_per_mtok = 300_000 }
 "#;
 
 fn env(name: &str, default: Option<&str>) -> String {
@@ -96,20 +95,20 @@ async fn buy_redeem_and_change_with_gemma() {
     assert_eq!(account.input.unit.to_string(), "gemma3-4b:in");
     assert_eq!(account.output.unit.to_string(), "gemma3-4b:out");
 
-    // Issuance: 10 sat at 8 msat/unit = 1250 input units; 30 sat at
-    // 30 msat/unit = 1000 output units. The node holds the 40 sat.
-    for (dir, sat, want) in [(Direction::Input, 10u64, 1250u64), (Direction::Output, 30, 1000)] {
+    // Issuance: 1 sat at 80 sat per million = 12,500 input tokens; 3 sat at
+    // 300 sat per million = 10,000 output tokens. The node holds the 4 sat.
+    for (dir, sat, want) in [(Direction::Input, 1u64, 12_500u64), (Direction::Output, 3, 10_000)] {
         let token = sats.prepare_send(sat.into(), Default::default()).await.unwrap().confirm(None).await.unwrap();
         assert_eq!(account.buy_with_ecash(dir, &token.to_string()).await.unwrap(), want);
         assert_eq!(account.balance(dir).await.unwrap(), want);
     }
-    assert_eq!(treasury.balances().await[0].1, 40);
+    assert_eq!(treasury.balances().await[0].1, 4);
 
-    let mut input_bal = 1250;
-    let mut output_bal = 1000;
+    let mut input_bal = 12_500;
+    let mut output_bal = 10_000;
 
     // The user does not know how long the reply will be, so the wallet
-    // prepays an output cap per request (default 512 tokens, here 52 units),
+    // prepays an output cap per request (default 512 tokens = 512 units),
     // the node passes it to the model as max_tokens, and unused output
     // units come back as blinded change.
     assert_eq!(account.default_max_tokens(), DEFAULT_MAX_TOKENS);
@@ -135,8 +134,8 @@ async fn buy_redeem_and_change_with_gemma() {
     for (i, (messages, max_tokens)) in cases.into_iter().enumerate() {
         // Client side: count the prompt with Gemma's tokenizer, pay exactly.
         let counted = tokenizer.count_chat_tokens(&messages).unwrap() as u64;
-        let input_units = units_for(counted, 10).unwrap();
-        let output_units = units_for(u64::from(max_tokens), 10).unwrap();
+        let input_units = counted;
+        let output_units = u64::from(max_tokens);
 
         let ans = if i == 0 {
             account.ask_default(messages, input_units).await.unwrap()
@@ -159,7 +158,7 @@ async fn buy_redeem_and_change_with_gemma() {
         assert!(used <= u64::from(max_tokens));
         assert!(retokenized.abs_diff(used) <= 2, "reported {used} output tokens, text has {retokenized}");
         // Change is exactly the unused output units, and it was signed.
-        let spent = units_for(used, 10).unwrap();
+        let spent = used;
         assert_eq!(ans.output_paid, output_units);
         assert_eq!(ans.change_received, output_units - spent);
         if i == 0 {

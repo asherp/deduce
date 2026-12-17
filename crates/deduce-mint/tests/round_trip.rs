@@ -81,8 +81,8 @@ async fn start(usage: Usage) -> Harness {
 
 /// Pay sats from the accepted mint for exactly `units`.
 async fn buy(h: &Harness, dir: Direction, units: u64) {
-    let price = h.account.offer.terms(dir).price_msat;
-    let sat = (units * price).div_ceil(1000);
+    let msat = deduce_protocol::msat_for_units(units, h.account.offer.terms(dir).msat_per_mtok);
+    let sat = msat.div_ceil(1000);
     let token = h.sats.prepare_send(sat.into(), Default::default()).await.unwrap().confirm(None).await.unwrap();
     let got = h.account.buy_with_ecash(dir, &token.to_string()).await.unwrap();
     assert!(got >= units, "bought {got}, wanted {units}");
@@ -99,35 +99,35 @@ fn msg() -> Vec<ChatMessage> {
 
 #[tokio::test]
 async fn pay_proxy_and_change() {
-    // Example config: 100 tokens per unit for input and output.
+    // One unit = one token.
     let h = start(Usage { input_tokens: 150, output_tokens: 120 }).await;
-    buy(&h, Direction::Input, 10).await;
-    buy(&h, Direction::Output, 20).await;
+    buy(&h, Direction::Input, 1000).await;
+    buy(&h, Direction::Output, 2000).await;
 
-    // 150 prompt tokens -> 2 input units; max_tokens 400 -> 4 output units.
-    let ans = h.account.ask(msg(), 2, 400).await.unwrap();
+    // 150 prompt tokens -> 150 input units; max_tokens 400 -> 400 output units.
+    let ans = h.account.ask(msg(), 150, 400).await.unwrap();
     assert_eq!(ans.content, "42");
-    assert_eq!(ans.output_paid, 4);
-    // 120 output tokens used -> 2 units spent, 2 back as change.
-    assert_eq!(ans.change_received, 2);
-    assert_eq!(h.account.balance(Direction::Input).await.unwrap(), 8);
-    assert_eq!(h.account.balance(Direction::Output).await.unwrap(), 18);
+    assert_eq!(ans.output_paid, 400);
+    // 120 output tokens used, 280 back as change.
+    assert_eq!(ans.change_received, 280);
+    assert_eq!(h.account.balance(Direction::Input).await.unwrap(), 850);
+    assert_eq!(h.account.balance(Direction::Output).await.unwrap(), 1880);
     assert_eq!(h.upstream.seen.lock().unwrap()[0], ("qwen/qwen3-32b".to_string(), 400));
 
     // Change proofs are real: they can pay for the next request.
-    let ans = h.account.ask(msg(), 2, 1800).await.unwrap();
-    assert_eq!(ans.output_paid, 18);
-    assert_eq!(ans.change_received, 16);
-    assert_eq!(h.account.balance(Direction::Output).await.unwrap(), 16);
+    let ans = h.account.ask(msg(), 150, 1800).await.unwrap();
+    assert_eq!(ans.output_paid, 1800);
+    assert_eq!(ans.change_received, 1680);
+    assert_eq!(h.account.balance(Direction::Output).await.unwrap(), 1760);
 }
 
 #[tokio::test]
 async fn ecash_from_accepted_mint_buys_units() {
     let h = start(Usage::default()).await;
-    // Example config: input 8 msat/unit, so 10 sat buys 1250 input units.
+    // Example config: input 80 sat per million tokens, so 10 sat buys 125,000.
     let token = h.sats.prepare_send(10.into(), Default::default()).await.unwrap().confirm(None).await.unwrap();
-    assert_eq!(h.account.buy_with_ecash(Direction::Input, &token.to_string()).await.unwrap(), 1250);
-    assert_eq!(h.account.balance(Direction::Input).await.unwrap(), 1250);
+    assert_eq!(h.account.buy_with_ecash(Direction::Input, &token.to_string()).await.unwrap(), 125_000);
+    assert_eq!(h.account.balance(Direction::Input).await.unwrap(), 125_000);
     // The node now holds the sats at the accepted mint.
     assert_eq!(h.treasury.balances().await[0].1, 10);
 
@@ -151,42 +151,43 @@ async fn ecash_from_unlisted_mint_is_refused() {
 #[tokio::test]
 async fn upstream_failure_returns_tokens() {
     let h = start(Usage { input_tokens: 10, output_tokens: 10 }).await;
-    buy(&h, Direction::Input, 5).await;
-    buy(&h, Direction::Output, 5).await;
+    buy(&h, Direction::Input, 50).await;
+    buy(&h, Direction::Output, 500).await;
     h.upstream.fail.store(true, Ordering::SeqCst);
 
-    let err = h.account.ask(msg(), 1, 300).await.unwrap_err();
+    let err = h.account.ask(msg(), 10, 300).await.unwrap_err();
     assert!(matches!(err, WalletError::Refused { status: 502, .. }), "{err:?}");
-    assert_eq!(h.account.balance(Direction::Input).await.unwrap(), 5);
-    assert_eq!(h.account.balance(Direction::Output).await.unwrap(), 5);
+    assert_eq!(h.account.balance(Direction::Input).await.unwrap(), 50);
+    assert_eq!(h.account.balance(Direction::Output).await.unwrap(), 500);
 }
 
 #[tokio::test]
 async fn underpaid_input_keeps_tokens_and_withholds_answer() {
     let h = start(Usage { input_tokens: 250, output_tokens: 10 }).await;
-    buy(&h, Direction::Input, 5).await;
-    buy(&h, Direction::Output, 5).await;
+    buy(&h, Direction::Input, 300).await;
+    buy(&h, Direction::Output, 500).await;
 
-    let err = h.account.ask(msg(), 2, 300).await.unwrap_err();
+    // Paid for 200 prompt tokens, upstream counted 250.
+    let err = h.account.ask(msg(), 200, 300).await.unwrap_err();
     assert!(matches!(err, WalletError::Refused { status: 402, .. }), "{err:?}");
-    assert_eq!(h.account.balance(Direction::Input).await.unwrap(), 3);
-    assert_eq!(h.account.balance(Direction::Output).await.unwrap(), 2);
+    assert_eq!(h.account.balance(Direction::Input).await.unwrap(), 100);
+    assert_eq!(h.account.balance(Direction::Output).await.unwrap(), 200);
 }
 
 #[tokio::test]
 async fn spent_token_cannot_be_reused() {
     let h = start(Usage { input_tokens: 10, output_tokens: 10 }).await;
-    buy(&h, Direction::Input, 2).await;
-    buy(&h, Direction::Output, 2).await;
-    let input = h.account.input.prepare_send(1.into(), Default::default()).await.unwrap().confirm(None).await.unwrap().to_string();
-    let output = h.account.output.prepare_send(1.into(), Default::default()).await.unwrap().confirm(None).await.unwrap().to_string();
+    buy(&h, Direction::Input, 20).await;
+    buy(&h, Direction::Output, 200).await;
+    let input = h.account.input.prepare_send(10.into(), Default::default()).await.unwrap().confirm(None).await.unwrap().to_string();
+    let output = h.account.output.prepare_send(10.into(), Default::default()).await.unwrap().confirm(None).await.unwrap().to_string();
 
     let req = deduce_protocol::RedeemRequest {
         model: ModelId::new("qwen3-32b"),
         messages: msg(),
         input_token: input,
         output_token: output,
-        max_tokens: 100,
+        max_tokens: 10, // all used, so no change outputs needed
         change_outputs: vec![],
     };
     let url = format!("{}{}/chat", h.account.mint_url, deduce_protocol::API_PREFIX);

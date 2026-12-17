@@ -62,7 +62,7 @@ pub async fn build_mint(
             let processor = Arc::new(PricedPayment {
                 inner: lightning,
                 unit: unit.clone(),
-                price_msat: m.terms(dir).price_msat,
+                msat_per_mtok: m.terms(dir).msat_per_mtok,
             });
             builder
                 .add_payment_processor(

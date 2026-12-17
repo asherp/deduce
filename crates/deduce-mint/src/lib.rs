@@ -50,8 +50,8 @@ pub enum RedeemError {
     Upstream(String),
     #[error(transparent)]
     Treasury(#[from] TreasuryError),
-    #[error("payment worth {paid_msat} msat buys no units at {price_msat} msat per unit")]
-    TooSmall { paid_msat: u64, price_msat: u64 },
+    #[error("payment worth {paid_msat} msat buys no tokens at {msat_per_mtok} msat per million")]
+    TooSmall { paid_msat: u64, msat_per_mtok: u64 },
 }
 
 impl RedeemError {
@@ -97,18 +97,18 @@ async fn buy_handler(
 /// request does not cost the buyer.
 pub async fn buy(s: &AppState, req: BuyRequest) -> Result<BuyResponse, RedeemError> {
     let m = s.config.model(&req.model).ok_or(RedeemError::UnknownModel)?;
-    let price_msat = m.terms(req.direction).price_msat;
+    let price = m.terms(req.direction).msat_per_mtok;
     let unit = req.direction.unit_for(&m.model);
 
     let max_msat = s.treasury.quote_msat(&req.payment_token)?;
-    let max_units = units_for_msat(max_msat, price_msat);
+    let max_units = units_for_msat(max_msat, price);
     if max_units == 0 {
-        return Err(RedeemError::TooSmall { paid_msat: max_msat, price_msat });
+        return Err(RedeemError::TooSmall { paid_msat: max_msat, msat_per_mtok: price });
     }
     s.ledger.check_outputs(&unit, max_units, &req.outputs)?;
 
     let paid_msat = s.treasury.receive(&req.payment_token).await?;
-    let units = units_for_msat(paid_msat, price_msat);
+    let units = units_for_msat(paid_msat, price);
     let signatures = s.ledger.sign_change(&unit, units, &req.outputs).await?;
     tracing::info!(model = %m.model, ?req.direction, units, paid_msat, "sold inference units");
     Ok(BuyResponse { units, paid_msat, signatures })
@@ -139,10 +139,9 @@ pub async fn redeem(s: &AppState, req: RedeemRequest) -> Result<RedeemResponse, 
     };
 
     // Output cap must be paid in full before calling upstream.
-    let needed = accounting::units_for(u64::from(req.max_tokens), m.output.tokens_per_unit)?;
-    if output.value < needed {
+    if let Err(e) = accounting::check_output_cap(req.max_tokens, output.value) {
         release_both().await?;
-        return Err(AccountingError::OutputUnderpaid { max_tokens: req.max_tokens, needed, paid: output.value }.into());
+        return Err(e.into());
     }
 
     let (content, usage) = match s.upstream.chat(&m.upstream_model, &req.messages, req.max_tokens).await {
@@ -157,15 +156,8 @@ pub async fn redeem(s: &AppState, req: RedeemRequest) -> Result<RedeemResponse, 
     // client underpaid input; the answer is withheld.
     s.ledger.commit(&input).await?;
     s.ledger.commit(&output).await?;
-    accounting::check_payment(
-        usage.input_tokens,
-        input.value,
-        m.input.tokens_per_unit,
-        req.max_tokens,
-        output.value,
-        m.output.tokens_per_unit,
-    )?;
-    let settled = accounting::settle_output(output.value, m.output.tokens_per_unit, usage.output_tokens, req.max_tokens)?;
+    accounting::check_payment(usage.input_tokens, input.value, req.max_tokens, output.value)?;
+    let settled = accounting::settle_output(output.value, usage.output_tokens, req.max_tokens)?;
     let change = if settled.change > 0 {
         s.ledger.sign_change(&out_unit, settled.change, &req.change_outputs).await?
     } else {
