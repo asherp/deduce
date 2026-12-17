@@ -18,6 +18,8 @@ import org.robolectric.annotation.GraphicsMode
 import uniffi.deduce_ffi.BillingFlag
 import uniffi.deduce_ffi.CacheTerms
 import uniffi.deduce_ffi.ChatReply
+import uniffi.deduce_ffi.CompactionAdvice
+import uniffi.deduce_ffi.CompactionTerms
 import uniffi.deduce_ffi.Direction
 import uniffi.deduce_ffi.MintSummary
 import uniffi.deduce_ffi.ModelBalance
@@ -25,7 +27,7 @@ import uniffi.deduce_ffi.ModelPrice
 import uniffi.deduce_ffi.PromptCount
 
 /** Fixed state matching a devnet session, so the screens render without the Rust core. */
-class FakeWallet(connected: Boolean = true, cheated: Boolean = false) : WalletUi {
+class FakeWallet(connected: Boolean = true, cheated: Boolean = false, longPrompt: Boolean = false) : WalletUi {
     override val mintUrl = if (connected) "http://192.168.1.20:3338" else ""
     override val connected = connected
     override val mint = if (!connected) null else MintSummary(
@@ -34,8 +36,15 @@ class FakeWallet(connected: Boolean = true, cheated: Boolean = false) : WalletUi
         operator = "devnet",
         jurisdiction = "XX",
         models = listOf(
-            ModelPrice("qwen3-0.6b", 200_000uL, 700_000uL, 2048u, "Qwen/Qwen3-0.6B", CacheTerms(100_000u, 300uL, 16u, 32u)),
-            ModelPrice("gemma3-4b", 80_000uL, 300_000uL, 512u, "unsloth/gemma-3-4b-it", CacheTerms(100_000u, 300uL, 16u, 32u)),
+            // Compaction hints as deduce_billing::compaction derives them for these prices.
+            ModelPrice(
+                "qwen3-0.6b", 200_000uL, 700_000uL, 2048u, "Qwen/Qwen3-0.6B", CacheTerms(100_000u, 300uL, 16u, 32u),
+                CompactionTerms(7u, 16_384uL, 32_768uL, 512uL, 550_214u),
+            ),
+            ModelPrice(
+                "gemma3-4b", 80_000uL, 300_000uL, 512u, "unsloth/gemma-3-4b-it", CacheTerms(100_000u, 300uL, 16u, 32u),
+                CompactionTerms(7u, 16_384uL, 32_768uL, 512uL, 560_543u),
+            ),
         ),
         acceptedMints = listOf("http://127.0.0.1:38013"),
     )
@@ -47,7 +56,9 @@ class FakeWallet(connected: Boolean = true, cheated: Boolean = false) : WalletUi
     override val busy = false
     override var notice: String? by mutableStateOf(null)
     // Same 384-token system prompt as the last request: 384 cached at 10%.
-    override val promptCount = PromptCount(418uL, true, null, 384uL, 73uL)
+    override val promptCount =
+        if (longPrompt) PromptCount(21_877uL, true, null, 21_504uL, 2_524uL, CompactionAdvice.COMPACT_NOW)
+        else PromptCount(418uL, true, null, 384uL, 73uL, CompactionAdvice.KEEP)
     private val honest = ChatReply(
         content = "A Cashu mint issues blind-signed ecash tokens and redeems them, without learning who holds or spends which token.",
         inputTokens = 412uL, outputTokens = 26uL, inputPaid = 412uL, outputPaid = 512uL, change = 486uL, inputChange = 345uL,
@@ -107,4 +118,5 @@ class ScreenshotTest {
     @Test fun chatDark() = shot("5-chat-dark", FakeWallet(), 0, dark = true)
     @Test fun mismatchChat() = shot("6-mismatch-chat", FakeWallet(cheated = true), 0)
     @Test fun mismatchMint() = shot("7-mismatch-mint", FakeWallet(cheated = true), 2)
+    @Test fun compactionChat() = shot("8-compaction-chat", FakeWallet(longPrompt = true), 0)
 }

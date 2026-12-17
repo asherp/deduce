@@ -39,3 +39,16 @@ cached_input_ppm = 100_000   # a cached token costs a tenth
 ttl_secs = 300
 block_tokens = 16
 min_prefix_tokens = 32
+
+# Compaction advice, published in the offer so wallets know when to
+# summarize a conversation instead of resending it (see docs/compaction.md).
+# Derived from the prices and cache rule above; every key is optional and
+# the table can be left out. Set advertise = false to publish none.
+[models.compaction]
+context_tokens = 40_960      # Qwen3-32B's native window; the trigger fits inside it
+# summary_ratio_ppm = 100_000  # assumed summary size: a tenth
+# turn_tokens = 2048           # assumed tokens per turn
+# summary_cold = false         # true: assume the summary call misses the cache
+# trigger_tokens = 16_384      # publish these instead of the derived values
+# log2_switch_tokens = 32_768
+# summary_block_log2 = 9

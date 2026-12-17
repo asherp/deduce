@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 
-use deduce_protocol::{AcceptedMint, CacheRules, MintInfo, ModelId, ModelOffer, TokenizerRef, UnitTerms};
+use deduce_billing::compaction::{self, Assumptions};
+use deduce_protocol::{AcceptedMint, CacheRules, CompactionHints, MintInfo, ModelId, ModelOffer, TokenizerRef, UnitTerms};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -72,9 +73,91 @@ pub struct ModelConfig {
     /// hashes every prompt itself, and the wallet repeats the computation.
     #[serde(default)]
     pub cache: Option<CacheRules>,
+    /// Compaction advice published in the offer, derived from the prices
+    /// above unless set outright.
+    #[serde(default)]
+    pub compaction: CompactionConfig,
+}
+
+/// How the mint derives the compaction hints it advertises. Every field is
+/// optional; the defaults are deduce_billing's [`Assumptions`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct CompactionConfig {
+    /// `false`: advertise no hints for this model.
+    #[serde(default = "yes")]
+    pub advertise: bool,
+    /// Assumed summary size per million tokens summarized (default 100_000).
+    pub summary_ratio_ppm: Option<u32>,
+    /// Assumed tokens added per turn (default 2048).
+    pub turn_tokens: Option<u64>,
+    /// The model's context window; the trigger is kept inside it.
+    pub context_tokens: Option<u64>,
+    /// Assume the summary call misses the cache (default: it hits).
+    #[serde(default)]
+    pub summary_cold: bool,
+    /// Publish these instead of the derived values.
+    pub trigger_tokens: Option<u64>,
+    pub log2_switch_tokens: Option<u64>,
+    pub summary_block_log2: Option<u8>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for CompactionConfig {
+    fn default() -> Self {
+        Self {
+            advertise: true,
+            summary_ratio_ppm: None,
+            turn_tokens: None,
+            context_tokens: None,
+            summary_cold: false,
+            trigger_tokens: None,
+            log2_switch_tokens: None,
+            summary_block_log2: None,
+        }
+    }
 }
 
 impl ModelConfig {
+    /// The compaction hints for this model's offer.
+    pub fn compaction_hints(&self) -> Option<CompactionHints> {
+        let c = &self.compaction;
+        if !c.advertise {
+            return None;
+        }
+        let d = Assumptions::default();
+        let a = Assumptions {
+            summary_ratio: c.summary_ratio_ppm.map_or(d.summary_ratio, |p| f64::from(p) / 1e6),
+            turn_tokens: c.turn_tokens.unwrap_or(d.turn_tokens),
+            summary_reads_cache: !c.summary_cold,
+            context_tokens: c.context_tokens,
+            ..d
+        };
+        let offer = ModelOffer {
+            model: self.model.clone(),
+            tokenizer: self.tokenizer.clone(),
+            input: self.input.clone(),
+            output: self.output.clone(),
+            max_output_tokens: self.max_output_tokens,
+            chat_template: None,
+            cache: self.cache.clone(),
+            compaction: None,
+        };
+        let mut h = compaction::derive(&offer, &a)?;
+        if let Some(t) = c.trigger_tokens {
+            h.trigger_tokens = t;
+        }
+        if let Some(t) = c.log2_switch_tokens {
+            h.log2_switch_tokens = Some(t);
+        }
+        if let Some(k) = c.summary_block_log2 {
+            h.summary_block_log2 = k;
+        }
+        Some(h)
+    }
+
     /// Whether the mint counts prompts itself (else it bills the
     /// upstream's usage report).
     pub fn counts_locally(&self) -> bool {
@@ -107,6 +190,7 @@ impl MintConfig {
                     max_output_tokens: m.max_output_tokens,
                     chat_template: m.chat_template.clone(),
                     cache: m.cache.clone(),
+                    compaction: m.compaction_hints(),
                 })
                 .collect(),
         }
@@ -129,5 +213,16 @@ mod tests {
         assert_eq!(info.offers[0].output.msat_per_mtok, 700_000);
         let cache = info.offers[0].cache.as_ref().unwrap();
         assert_eq!((cache.cached_input_ppm, cache.ttl_secs, cache.block_tokens), (100_000, 300, 16));
+        let h = info.offers[0].compaction.as_ref().unwrap();
+        assert!(h.trigger_tokens.is_power_of_two() && h.trigger_tokens <= 32_768);
+    }
+
+    #[test]
+    fn compaction_can_be_turned_off_or_overridden() {
+        let mut cfg: MintConfig = toml::from_str(include_str!("../mint.example.toml")).unwrap();
+        cfg.models[0].compaction.trigger_tokens = Some(4096);
+        assert_eq!(cfg.info().offers[0].compaction.as_ref().unwrap().trigger_tokens, 4096);
+        cfg.models[0].compaction.advertise = false;
+        assert!(cfg.info().offers[0].compaction.is_none());
     }
 }
