@@ -69,6 +69,8 @@ fn mint(url: &str, operator: &str, trusted: bool) -> KnownMint {
                 input: terms.clone(),
                 output: terms,
                 max_output_tokens: 4096,
+                chat_template: None,
+                cache: None,
             }],
         },
     }

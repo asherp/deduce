@@ -26,6 +26,7 @@ impl Upstream for Fixed {
 
 async fn node(sat_mint: &str) -> String {
     let mut config: MintConfig = toml::from_str(include_str!("../mint.example.toml")).unwrap();
+    config.models[0].cache = None; // bill from the upstream's report; tests/cache.rs covers caching
     config.accepted_mints = vec![AcceptedMint { url: sat_mint.to_string(), unit: "sat".into() }];
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     config.listen = listener.local_addr().unwrap();

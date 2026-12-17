@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use deduce_client::deduce_protocol::{ModelId, msat_for_units};
+use deduce_client::deduce_protocol::ModelId;
 use deduce_client::{Client, parse_direction};
 
 #[derive(Parser)]
@@ -59,6 +59,12 @@ enum Cmd {
     Send { model: String, direction: String, amount: u64 },
     /// Add an inference-unit token from this mint.
     Receive { token: String },
+    /// List bills that broke a mint's published rule.
+    Flags {
+        /// Every mint, not just this one.
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 #[tokio::main]
@@ -114,6 +120,16 @@ async fn run(cli: Cli) -> Result<(), String> {
                     sat(o.output.msat_per_mtok),
                     o.max_output_tokens
                 );
+                if let Some(c) = &o.cache {
+                    println!(
+                        "  {:<24} cached input at {}% of a unit; {} s TTL, {}-token blocks, min prefix {}",
+                        "",
+                        f64::from(c.cached_input_ppm) / 10_000.0,
+                        c.ttl_secs,
+                        c.block_tokens,
+                        c.min_prefix_tokens
+                    );
+                }
             }
             println!("accepts ecash from:");
             for m in &i.accepted_mints {
@@ -136,6 +152,9 @@ async fn run(cli: Cli) -> Result<(), String> {
             let n = c.count_prompt(&ModelId::new(model), &Client::messages(system.as_deref(), &read_arg(prompt)?)).await.map_err(e)?;
             let how = if n.exact { "exact".to_string() } else { format!("estimate: {}", n.note.unwrap_or_default()) };
             println!("{} prompt tokens ({how})", n.tokens);
+            if n.cached > 0 {
+                println!("{} of them cached by this wallet's own history; bill at most {} input units", n.cached, n.input_units);
+            }
         }
         Cmd::Ask { model, prompt, system, max_tokens, prompt_tokens } => {
             let model = ModelId::new(model);
@@ -143,22 +162,38 @@ async fn run(cli: Cli) -> Result<(), String> {
             let r = c.ask(&model, msgs, max_tokens, prompt_tokens).await.map_err(e)?;
             println!("{}", r.content);
             let info = c.info().await.map_err(e)?;
-            let cost = info.offer(&model).map(|o| {
-                msat_for_units(r.input_paid, o.input.msat_per_mtok) + msat_for_units(r.output_paid - r.change, o.output.msat_per_mtok)
-            });
+            let cost = info.offer(&model).map(|o| deduce_billing::cost_msat(&r.bill, o));
             eprintln!(
-                "\n[paid {} in + {} out, {} out back as change; mint counted {} in / {} out{}{}]",
+                "\n[paid {} in + {} out; billed {} in ({} of {} prompt tokens cached) + {} out; back {} in + {} out{}{}]",
                 r.input_paid,
                 r.output_paid,
+                r.bill.input_units,
+                r.bill.cached_tokens,
+                r.bill.prompt_tokens,
+                r.bill.output_units,
+                r.input_change,
                 r.change,
-                r.input_tokens,
-                r.output_tokens,
                 if r.count.exact { "" } else { "; prompt count was an estimate" },
-                cost.map(|m| format!("; ~{m} msat")).unwrap_or_default(),
+                cost.map(|m| format!("; {m} msat")).unwrap_or_default(),
             );
+            for p in &r.problems {
+                eprintln!("BILLING MISMATCH (flagged against this mint): {p}");
+            }
         }
         Cmd::Send { model, direction, amount } => {
             println!("{}", c.send_units(&ModelId::new(model), dir_arg(&direction)?, amount).await.map_err(e)?);
+        }
+        Cmd::Flags { all } => {
+            let flags = c.billing_flags(all).await;
+            if flags.is_empty() {
+                println!("no billing mismatches");
+            }
+            for f in flags {
+                println!("{} {} at {}:", f.mint_url, f.model, f.at);
+                for p in f.problems {
+                    println!("  {p}");
+                }
+            }
         }
         Cmd::Receive { token } => {
             let (model, dir, n) = c.receive_units(&read_arg(token)?).await.map_err(e)?;

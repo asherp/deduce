@@ -19,6 +19,7 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 deduce-client = { path = "../deduce-client" }
+deduce-billing.workspace = true
 uniffi = { version = "0.33", features = ["tokio"] }
 tokio.workspace = true
 thiserror.workspace = true

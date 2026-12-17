@@ -9,10 +9,11 @@ together on the phone. Design: `../Private inference design doc.md`.
 | Crate | What it is |
 | --- | --- |
 | `deduce-protocol` | Wire types shared by client and mint: model offers, per-model input/output units, redeem request/response, token accounting (units needed, change). |
+| `deduce-billing` | The bill for one request, run identically by wallet and mint: prompt counting (tokenizer + chat template), the cache rule (block-hashed token prefixes against a TTL log), and the checks the wallet runs on every bill. |
 | `deduce-core` | Client core for the phone: planner (split + stitch via a `LocalModel`), placeholder scrubber with leftover check, router (operator diversity, trusted mints for specific fragments, shuffled order, jitter), wallet and transport interfaces. `--features llama` adds a llama.cpp-backed local model. |
 | `deduce-wallet` | Client wallet for one model at one mint: two CDK wallets (input and output units), buys units over Lightning, pays each request, unblinds change straight into the local store. Tor/relay via `reqwest` proxy. |
 | `deduce-client` | Wallet app core shared by the CLI and the Android app: seed and SQLite store in one directory, mint info, buy with accepted ecash, balances, exact prompt counting (the model's `tokenizer.json` + chat template, cached from Hugging Face), ask with output cap and change, send/receive unit tokens. |
-| `deduce-cli` | `deduce` command-line wallet over `deduce-client` (`info`, `buy`, `balance`, `count`, `ask`, `send`, `receive`). |
+| `deduce-cli` | `deduce` command-line wallet over `deduce-client` (`info`, `buy`, `balance`, `count`, `ask`, `send`, `receive`, `flags`). |
 | `deduce-ffi` | UniFFI bindings of `deduce-client` for Kotlin; built into the Android app (`android/`, see `android/README.md`). |
 | `deduce-mint` | Provider node: a CDK mint (two keysets per model) plus `/v1/deduce/info` and `/v1/deduce/chat` on the same port. Holds tokens pending while it calls an OpenAI-compatible upstream, marks them spent, and signs change onto the client's blank outputs. |
 
@@ -22,8 +23,34 @@ together on the phone. Design: `../Private inference design doc.md`.
   (Cashu keysets carry exactly one unit).
 - One unit = one model token (Cashu's power-of-two denominations cover any count exactly);
   each mint sets its own price per unit as `msat_per_mtok` (msat per million tokens).
-- Client pays input for the counted prompt and output for `max_tokens`; unused output comes
-  back as blinded change.
+- Client pays input for the counted prompt and output for `max_tokens`; whatever the bill does
+  not use, on either side, comes back as blinded change.
+
+## Cached input
+
+Caching is pure accounting: there is no cached unit, only `<model>:in` and `<model>:out`. A
+model's offer can carry `cache` rules (`cached_input_ppm`, `ttl_secs`, `block_tokens`,
+`min_prefix_tokens`) and the `chat_template` the mint counts with. The rule, in `deduce-billing`:
+
+1. Render the messages with that template and tokenize them with the model's tokenizer.
+2. Cut the tokens into blocks; hash each growing whole-block prefix (chained SHA-256).
+3. The cached part is the longest prefix whose hash was in a request this mint served for this
+   model within the TTL, if at least `min_prefix_tokens` long. A served request logs its prompt's
+   prefixes and those of prompt + reply as a finished conversation, so a resent history is cached.
+   New output is always billed at the full output rate.
+4. Input bill = uncached tokens + ceil(cached x `cached_input_ppm` / 10^6) input units.
+
+The mint bills by this rule, not by its upstream's actual cache hits, and absorbs early
+evictions. It counts and bills before calling upstream, so an underpaid prompt is refused
+with nothing spent. The wallet pays the whole prompt, keeps its own prefix log per mint and
+model (`prefix-log.json`), predicts the bill, and checks the bill and both change amounts when
+the answer comes back. The mint's log covers all users, so it may bill *more* tokens as cached
+than the wallet predicted (someone else sent the same opening), never fewer; anything else that
+breaks the rule is saved in `billing-flags.json` and shown against that mint. The wallet allows
+10 s of clock difference near the end of the TTL.
+
+Models without a public tokenizer have no cache rules; the mint bills input from the upstream's
+usage report and returns the rest of the payment as input change.
 
 ## Buying units
 
@@ -41,11 +68,14 @@ Lightning is a later option: `PricedPayment` wraps any msat Lightning backend fo
 Working and tested end to end (`crates/deduce-mint/tests/round_trip.rs`): buy units with
 ecash from an accepted mint (and refuse ecash from unlisted mints), pay a request, proxy, settle, receive blinded change, spend the change, double-spend rejection,
 tokens returned when upstream fails, answer withheld when input is underpaid.
-The wallet counts input with the model's tokenizer before paying (`deduce-client`); the mint still
-checks against upstream usage rather than counting itself. Not yet: wiring the wallet to the
+Where a model has a public tokenizer and cache rules, mint and wallet compute the same bill
+(`crates/deduce-mint/tests/cache.rs`). Not yet: persisting the mint's prefix log across
+restarts (a restart forgets cached prefixes, which wallets will flag as overcharges). Not yet: wiring the wallet to the
 planner and router (the CLI and phone app send one prompt to one mint, unsplit).
 Known privacy gaps: `prepare_send` may swap right before a request (timing link on the same
-circuit); input has no change, so clients must count input exactly.
+circuit); the cached-token count in a bill tells a user that someone sent the same token
+prefix within the TTL (the same leak a shared upstream cache has through timing; `min_prefix_tokens`
+keeps very short prefixes out).
 
 ## Wallets
 

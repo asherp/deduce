@@ -195,6 +195,7 @@ private fun ChatScreen(vm: WalletUi) = NeedsMint(vm) {
                 Text(
                     when {
                         c == null -> "Prompt: –"
+                        c.exact && c.cached > 0uL -> "Prompt: ${c.tokens} tokens, ${c.cached} cached: bill ≤ ${c.inputUnits} in"
                         c.exact -> "Prompt: ${c.tokens} tokens"
                         else -> "Prompt: ~${c.tokens} tokens (estimate)"
                     },
@@ -225,16 +226,28 @@ private fun ExchangeCard(ex: Exchange) {
                 SelectionContainer { Text(r.content) }
                 Spacer(Modifier.height(6.dp))
                 val estimate = if (r.countExact) "" else " · prompt count was an estimate"
+                val cached = if (r.cachedTokens > 0uL) " (${r.cachedTokens} of ${r.billedPromptTokens} prompt tokens cached)" else ""
                 Text(
-                    "${ex.model} · paid ${r.inputPaid} in + ${r.outputPaid} out, ${r.change} out back · " +
-                        "mint counted ${r.inputTokens} in / ${r.outputTokens} out · ${r.costMsat} msat$estimate",
+                    "${ex.model} · billed ${r.billedInput} in$cached + ${r.billedOutput} out · " +
+                        "back ${r.inputChange} in + ${r.change} out · ${r.costMsat} msat$estimate",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                if (r.problems.isEmpty()) {
+                    Text("Bill checked against the mint's rules", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                } else {
+                    Text("Billing mismatch, flagged against this mint:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    r.problems.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                }
             } else {
                 Text(ex.error ?: "failed", color = MaterialTheme.colorScheme.error)
             }
         }
     }
+}
+
+private fun pct(ppm: UInt): String {
+    val p = ppm.toDouble() / 10_000.0
+    return if (p == Math.floor(p)) "${p.toLong()}%" else "$p%"
 }
 
 private fun sat(msatPerMtok: ULong): String {
@@ -320,6 +333,26 @@ private fun MintScreen(vm: WalletUi) {
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text("tokenizer: ${p.tokenizer}", style = MaterialTheme.typography.bodySmall)
+                    p.cache?.let { c ->
+                        Text(
+                            "cached input ${pct(c.cachedInputPpm)} of a unit · ${c.ttlSecs} s TTL · ${c.blockTokens}-token blocks · min ${c.minPrefixTokens}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("Billing checks", style = MaterialTheme.typography.titleSmall)
+                if (vm.flags.isEmpty()) {
+                    Text("Every bill from this mint matched its published rules", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(
+                        "${vm.flags.size} bill${if (vm.flags.size == 1) "" else "s"} broke this mint's rules:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    vm.flags.takeLast(3).forEach { f ->
+                        Text("${f.model}: ${f.problems.joinToString("; ")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
                 }
                 Spacer(Modifier.height(4.dp))
                 Text("Accepts ecash from", style = MaterialTheme.typography.titleSmall)

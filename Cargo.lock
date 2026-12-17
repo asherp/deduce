@@ -1201,10 +1201,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "deduce-billing"
+version = "0.1.0"
+dependencies = [
+ "deduce-protocol",
+ "minijinja",
+ "minijinja-contrib",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokenizers",
+ "tokio",
+]
+
+[[package]]
 name = "deduce-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "deduce-billing",
  "deduce-client",
  "tokio",
 ]
@@ -1217,16 +1234,14 @@ dependencies = [
  "cdk",
  "cdk-common",
  "cdk-sqlite",
+ "deduce-billing",
  "deduce-core",
  "deduce-protocol",
  "deduce-wallet",
- "minijinja",
- "minijinja-contrib",
  "reqwest",
  "serde",
  "serde_json",
  "thiserror",
- "tokenizers",
  "tokio",
 ]
 
@@ -1246,6 +1261,7 @@ dependencies = [
 name = "deduce-ffi"
 version = "0.1.0"
 dependencies = [
+ "deduce-billing",
  "deduce-client",
  "thiserror",
  "tokio",
@@ -1263,6 +1279,7 @@ dependencies = [
  "cdk-common",
  "cdk-fake-wallet",
  "cdk-sqlite",
+ "deduce-billing",
  "deduce-client",
  "deduce-core",
  "deduce-protocol",
