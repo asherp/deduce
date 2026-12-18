@@ -60,6 +60,12 @@ node swaps the ecash into its own wallet at that mint (so it can't be spent twic
 floor(msat * 10^6 / msat_per_mtok) units of `<model>:in` or `<model>:out` onto the outputs. Everything
 checkable (mint listed, unit, outputs) is checked before the ecash is redeemed.
 
+A node with no internet (a phone sharing its model on its hotspot, `deduce_mint::phone`) uses
+`deduce_mint::offline::OfflineTreasury`: ecash whose mint is unreachable is taken on trust if its
+DLEQ proofs verify against cached keys, capped by `max_unverified_sat`, and redeemed later; the
+node can also write single-use vouchers (`deduce-voucher:<msat>:<nonce>:<mac>`) that `buy` accepts
+in place of a token. Tested in `crates/deduce-mint/tests/offline.rs` and `tests/phone.rs`.
+
 Lightning is a later option: `PricedPayment` wraps any msat Lightning backend for NUT-04 quotes
 (N tokens -> invoice for N x `msat_per_mtok` / 10^6 msat, rounded up); only a fake backend is wired (`--dev-fake-lightning`).
 

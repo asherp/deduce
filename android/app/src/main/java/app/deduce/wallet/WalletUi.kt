@@ -4,6 +4,7 @@ import uniffi.deduce_ffi.BillingFlag
 import uniffi.deduce_ffi.Direction
 import uniffi.deduce_ffi.MintSummary
 import uniffi.deduce_ffi.ModelBalance
+import uniffi.deduce_ffi.PhoneMintStatus
 import uniffi.deduce_ffi.PromptCount
 
 /**
@@ -40,6 +41,16 @@ interface WalletUi {
     /** Chats will be split on the phone. */
     val splitting: Boolean get() = splitOn && local == LocalState.Ready
 
+    /** The mint on this phone: what to start it with, and its status while it runs (null: off). */
+    val mintSettings: PhoneMintSettings
+    val serving: PhoneMintStatus?
+    /** This phone's addresses, for nearby phones to connect to. */
+    val lanAddresses: List<String>
+    /** Mints nearby phones announce on this network. */
+    val nearby: List<NearbyMint>
+    /** The wallet is connected to the mint on this phone. */
+    val onOwnMint: Boolean get() = serving != null && mintUrl == "http://127.0.0.1:${serving?.port}"
+
     fun balanceFor(m: String): ModelBalance? = balances.firstOrNull { it.model == m }
     fun maxOutputFor(m: String): UInt
     fun defaultCap(m: String): UInt
@@ -60,4 +71,15 @@ interface WalletUi {
     fun removeModel()
     fun setSplit(on: Boolean)
     fun setTrust(on: Boolean)
+
+    fun startPhoneMint(s: PhoneMintSettings)
+    fun stopPhoneMint()
+    /** Connect this wallet to the mint on this phone and give it units with vouchers. */
+    fun useOwnMint()
+    /** A single-use voucher worth [sat] at the mint on this phone, for a friend. */
+    fun makeVoucher(sat: ULong, done: (String) -> Unit)
+    /** Retry redeeming ecash taken while its mint was unreachable. */
+    fun settleOffline()
+    /** Look for mints nearby phones announce, while [on]. */
+    fun watchNearby(on: Boolean)
 }

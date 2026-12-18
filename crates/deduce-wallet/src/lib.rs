@@ -143,11 +143,17 @@ impl ModelAccount {
     }
 
     /// Buy units with an ecash token from one of the mint's accepted mints
-    /// (see `MintInfo::accepted_mints`). Returns units received.
+    /// (see `MintInfo::accepted_mints`), or with a voucher the node wrote.
+    /// Returns units received.
     pub async fn buy_with_ecash(&self, dir: Direction, payment_token: &str) -> Result<u64, WalletError> {
-        let token = cdk::nuts::Token::from_str(payment_token).map_err(cdk::Error::from)?;
-        let sat = u64::from(token.value().map_err(cdk::Error::from)?);
-        let max_units = deduce_protocol::units_for_msat(sat * 1000, self.offer.terms(dir).msat_per_mtok);
+        let msat = match deduce_protocol::voucher_msat(payment_token) {
+            Some(msat) => msat,
+            None => {
+                let token = cdk::nuts::Token::from_str(payment_token).map_err(cdk::Error::from)?;
+                u64::from(token.value().map_err(cdk::Error::from)?) * 1000
+            }
+        };
+        let max_units = deduce_protocol::units_for_msat(msat, self.offer.terms(dir).msat_per_mtok);
         let wallet = self.wallet(dir);
         let keyset = wallet.active_keyset().await?;
         // One blank per bit of the largest possible purchase.

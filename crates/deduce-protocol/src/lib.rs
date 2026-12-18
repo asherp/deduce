@@ -22,3 +22,13 @@ pub use cashu::nuts::{BlindSignature, BlindedMessage, CurrencyUnit};
 /// Path prefix of the mint's inference API. The standard Cashu NUT
 /// endpoints (`/v1/keys`, `/v1/swap`, ...) live alongside it.
 pub const API_PREFIX: &str = "/v1/deduce";
+
+/// A voucher a node writes for its own units (`deduce-voucher:<msat>:<nonce>:<mac>`),
+/// paid in where a Cashu token would be. Only the node that wrote it can
+/// check it; see `deduce_mint::offline`.
+pub const VOUCHER_PREFIX: &str = "deduce-voucher:";
+
+/// The msat a voucher claims to be worth, if `s` looks like one.
+pub fn voucher_msat(s: &str) -> Option<u64> {
+    s.trim().strip_prefix(VOUCHER_PREFIX)?.split(':').next()?.parse().ok()
+}

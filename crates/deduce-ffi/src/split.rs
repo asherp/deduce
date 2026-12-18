@@ -43,6 +43,8 @@ pub fn local_inference_available() -> bool {
 
 #[cfg(feature = "local")]
 pub use engine::LocalEngine;
+#[cfg(feature = "local")]
+pub(crate) use engine::Serial;
 
 #[cfg(feature = "local")]
 mod engine {
@@ -57,10 +59,10 @@ mod engine {
     use crate::{DeduceError, DeduceWallet, chat_reply};
 
     /// One request at a time: a phone has room for one model's working memory.
-    struct Serial(Mutex<LlamaLocalModel>);
+    pub(crate) struct Serial(Mutex<LlamaLocalModel>);
 
     impl Serial {
-        fn with<T>(&self, f: impl FnOnce(&LlamaLocalModel) -> T) -> Result<T, String> {
+        pub(crate) fn with<T>(&self, f: impl FnOnce(&LlamaLocalModel) -> T) -> Result<T, String> {
             let m = self.0.lock().map_err(|_| "local model poisoned".to_string())?;
             Ok(f(&m))
         }
@@ -79,7 +81,7 @@ mod engine {
     /// few seconds; keep one and reuse it. `close()` frees it.
     #[derive(uniffi::Object)]
     pub struct LocalEngine {
-        model: Arc<Serial>,
+        pub(crate) model: Arc<Serial>,
     }
 
     #[uniffi::export(async_runtime = "tokio")]

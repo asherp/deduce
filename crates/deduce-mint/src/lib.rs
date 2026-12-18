@@ -8,6 +8,8 @@
 pub mod config;
 pub mod ledger;
 pub mod node;
+pub mod offline;
+pub mod phone;
 pub mod pricing;
 pub mod treasury;
 pub mod upstream;

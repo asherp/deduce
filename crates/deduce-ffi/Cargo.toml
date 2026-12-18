@@ -18,7 +18,9 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 # The model on the phone (llama.cpp, built with the NDK). The Android build
 # turns it on (scripts/build-android-rust.sh).
-local = ["deduce-core/llama"]
+# Also lets the phone run its own mint, serving that model to wallets on
+# the same network (deduce-mint's `phone` node).
+local = ["deduce-core/llama", "dep:deduce-mint", "dep:async-trait"]
 
 [dependencies]
 deduce-client = { path = "../deduce-client" }
@@ -27,3 +29,5 @@ deduce-core.workspace = true
 uniffi = { version = "0.33", features = ["tokio"] }
 tokio.workspace = true
 thiserror.workspace = true
+deduce-mint = { path = "../deduce-mint", optional = true }
+async-trait = { version = "0.1", optional = true }

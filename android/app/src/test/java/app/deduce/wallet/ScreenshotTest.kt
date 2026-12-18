@@ -24,6 +24,7 @@ import uniffi.deduce_ffi.Direction
 import uniffi.deduce_ffi.MintSummary
 import uniffi.deduce_ffi.ModelBalance
 import uniffi.deduce_ffi.ModelPrice
+import uniffi.deduce_ffi.PhoneMintStatus
 import uniffi.deduce_ffi.PromptCount
 import uniffi.deduce_ffi.SentFragment
 import uniffi.deduce_ffi.SplitReply
@@ -36,17 +37,22 @@ class FakeWallet(
     override val setupDone: Boolean = true,
     override val local: LocalState = LocalState.Absent,
     split: Boolean = false,
+    override val serving: PhoneMintStatus? = null,
+    override val nearby: List<NearbyMint> = emptyList(),
+    ownMint: Boolean = false,
 ) : WalletUi {
+    override val mintSettings = PhoneMintSettings(name = "Asher's Pixel", acceptedMints = listOf("https://mint.minibits.cash/Bitcoin"))
+    override val lanAddresses = listOf("10.42.0.1")
     override val localModel = GEMMA3_4B
     override val splitOn = split
     override val wifiOnly = true
     override val trustSpecific = false
     override val freeBytes = 41_800_000_000L
-    override val mintUrl = if (connected) "http://192.168.1.20:3338" else ""
+    override val mintUrl = if (ownMint) "http://127.0.0.1:3338" else if (connected) "http://192.168.1.20:3338" else ""
     override val connected = connected
     override val mint = if (!connected) null else MintSummary(
-        url = "http://192.168.1.20:3338",
-        name = "deduce devnet",
+        url = mintUrl,
+        name = if (ownMint) "Asher's Pixel" else "deduce devnet",
         operator = "devnet",
         jurisdiction = "XX",
         models = listOf(
@@ -140,7 +146,19 @@ class FakeWallet(
     override fun removeModel() {}
     override fun setSplit(on: Boolean) {}
     override fun setTrust(on: Boolean) {}
+    override fun startPhoneMint(s: PhoneMintSettings) {}
+    override fun stopPhoneMint() {}
+    override fun useOwnMint() {}
+    override fun makeVoucher(sat: ULong, done: (String) -> Unit) {}
+    override fun settleOffline() {}
+    override fun watchNearby(on: Boolean) {}
 }
+
+/** A mint on this phone after an evening on its hotspot, with no internet. */
+val SERVING = PhoneMintStatus(
+    running = true, port = 3338u, requests = 23uL, failed = 0uL, inputTokens = 6_412uL, outputTokens = 7_903uL, active = 1uL,
+    pendingSat = 120uL, pendingTokens = 3u, settledSat = 0uL, lostSat = 0uL, voucherSat = 40uL, unpreparedMints = emptyList(),
+)
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -169,5 +187,13 @@ class ScreenshotTest {
         shot("11-privacy-downloading", FakeWallet(local = LocalState.Downloading(1_130_000_000L, GEMMA3_4B.bytes, "Waiting for Wi-Fi")), 3)
     @Test fun privacyReady() = shot("12-privacy-ready", FakeWallet(local = LocalState.Ready, split = true), 3)
     @Test fun splitChat() = shot("13-split-chat", FakeWallet(local = LocalState.Ready, split = true), 0)
+    @Test fun shareSetup() = shot("15-share-setup", FakeWallet(local = LocalState.Ready), 4)
+    @Test fun shareRunning() = shot("16-share-running", FakeWallet(local = LocalState.Ready, serving = SERVING, ownMint = true), 4)
+    @Test fun shareRunningDark() = shot("17-share-running-dark", FakeWallet(local = LocalState.Ready, serving = SERVING, ownMint = true), 4, dark = true)
+    @Test fun nearby() = shot(
+        "18-nearby",
+        FakeWallet(connected = false, nearby = listOf(NearbyMint("Asher's Pixel", "http://10.42.0.1:3338"), NearbyMint("Sam's Pixel 9", "http://10.42.0.37:3338"))),
+        2,
+    )
     @Test fun splitChatDark() = shot("14-split-chat-dark", FakeWallet(local = LocalState.Ready, split = true), 0, dark = true)
 }

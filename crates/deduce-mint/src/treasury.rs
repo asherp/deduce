@@ -63,7 +63,7 @@ impl EcashTreasury {
         Ok(Self { wallets })
     }
 
-    fn check(&self, token: &str) -> Result<(Token, &Wallet), TreasuryError> {
+    pub(crate) fn check(&self, token: &str) -> Result<(Token, &Wallet), TreasuryError> {
         let t = Token::from_str(token).map_err(|e| TreasuryError::Decode(e.to_string()))?;
         let url = t.mint_url().map_err(|e| TreasuryError::Decode(e.to_string()))?;
         let w = self.wallets.get(&url).ok_or_else(|| TreasuryError::NotAccepted(url.to_string()))?;
@@ -72,6 +72,11 @@ impl EcashTreasury {
             Some(u) => return Err(TreasuryError::WrongUnit(u.to_string())),
         }
         Ok((t, w))
+    }
+
+    /// One wallet per accepted mint.
+    pub fn wallets(&self) -> impl Iterator<Item = &Wallet> {
+        self.wallets.values()
     }
 
     /// Balances held, per accepted mint, in sat.
