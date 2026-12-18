@@ -201,5 +201,6 @@ class ScreenshotTest {
     // Every info chip opened, to show what the chips hold.
     @Test fun mintInfo() = shot("19-mint-info-open", FakeWallet(), 2, infoOpen = true)
     @Test fun shareSetupInfo() = shot("20-share-setup-info-open", FakeWallet(local = LocalState.Ready), 4, infoOpen = true)
+    @Test fun splitChatInfo() = shot("21-split-chat-info-open", FakeWallet(local = LocalState.Ready, split = true), 0, infoOpen = true)
     @Test fun splitChatDark() = shot("14-split-chat-dark", FakeWallet(local = LocalState.Ready, split = true), 0, dark = true)
 }

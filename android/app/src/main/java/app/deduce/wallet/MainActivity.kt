@@ -212,23 +212,23 @@ private fun ChatScreen(vm: WalletUi) = NeedsMint(vm) {
                 modifier = Modifier.width(130.dp),
             )
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                val c = vm.promptCount
-                Text(
-                    when {
-                        vm.splitting && vm.busy -> "Splitting… (a few minutes)"
-                        vm.splitting -> "Counted after the split"
-                        c == null -> "Prompt: –"
-                        c.exact && c.cached > 0uL -> "Prompt: ${c.tokens} tokens, ${c.cached} cached: bill ≤ ${c.inputUnits} in"
-                        c.exact -> "Prompt: ${c.tokens} tokens"
-                        else -> "Prompt: ~${c.tokens} tokens (estimate)"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                WithInfo("You prepay this output cap; unused output comes back as change.") {
-                    Text("Max ${vm.maxOutputFor(vm.model)} out", style = MaterialTheme.typography.bodySmall)
-                }
+            val c = vm.promptCount
+            val short = when {
+                vm.splitting && vm.busy -> "Splitting…"
+                vm.splitting -> ""
+                c == null -> ""
+                c.exact -> "${c.tokens} tok"
+                else -> "~${c.tokens} tok"
             }
+            val detail = when {
+                vm.splitting && vm.busy -> "Splitting, sending, stitching: a few minutes. "
+                vm.splitting -> "Fragments are counted after the split. "
+                c == null -> ""
+                c.exact && c.cached > 0uL -> "Prompt: ${c.tokens} tokens, ${c.cached} cached, so the bill is at most ${c.inputUnits} in. "
+                c.exact -> "Prompt: ${c.tokens} tokens. "
+                else -> "Prompt: about ${c.tokens} tokens (estimate). "
+            } + "Max ${vm.maxOutputFor(vm.model)} out; you prepay the output cap and unused output comes back as change."
+            WithInfo(detail, Modifier.weight(1f)) { Text(short, style = MaterialTheme.typography.bodySmall) }
             Button(
                 enabled = !vm.busy && prompt.isNotBlank() && vm.model.isNotBlank(),
                 onClick = { vm.ask(if (vm.splitting) "" else system, prompt, cap.toUIntOrNull()) { prompt = "" } },
@@ -271,17 +271,20 @@ private fun ExchangeCard(ex: Exchange) {
                 SplitDetails(ex.model, split)
             } else if (r != null) {
                 SelectionContainer { Text(r.content) }
-                Spacer(Modifier.height(6.dp))
                 val estimate = if (r.countExact) "" else " · prompt count was an estimate"
                 val cached = if (r.cachedTokens > 0uL) " (${r.cachedTokens} of ${r.billedPromptTokens} prompt tokens cached)" else ""
-                Text(
+                val checked = if (r.problems.isEmpty()) "\nBill checked against the mint's published rules." else ""
+                WithInfo(
                     "${ex.model} · billed ${r.billedInput} in$cached + ${r.billedOutput} out · " +
-                        "back ${r.inputChange} in + ${r.change} out · ${r.costMsat} msat$estimate",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (r.problems.isEmpty()) {
-                    Text("✓ Bill checked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                } else {
+                        "back ${r.inputChange} in + ${r.change} out · ${r.costMsat} msat$estimate$checked",
+                ) {
+                    Text(
+                        (if (r.problems.isEmpty()) "✓ " else "") + "${r.costMsat} msat",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (r.problems.isNotEmpty()) {
                     Text("Billing mismatch, flagged against this mint:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     r.problems.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 }
@@ -295,24 +298,23 @@ private fun ExchangeCard(ex: Exchange) {
 @Composable
 private fun SplitDetails(model: String, s: SplitReply) {
     SelectionContainer { Text(s.content) }
-    Spacer(Modifier.height(6.dp))
     val sent = s.fragments.count { !it.onPhone }
     val here = s.fragments.size - sent
-    Text(
-        "🔒 ${s.fragments.size} fragments: $sent to the mint, $here kept · " +
-            "plan ${s.planMs / 1000u} s, stitch ${s.stitchMs / 1000u} s",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.primary,
-    )
-    if (sent > 0) {
-        Text("$model · billed ${s.billedInput} in + ${s.billedOutput} out · ${s.costMsat} msat", style = MaterialTheme.typography.bodySmall)
+    val detail = buildString {
+        append("Split on this phone: $sent fragments sent to the mint, $here answered here · plan ${s.planMs / 1000u} s, stitch ${s.stitchMs / 1000u} s")
+        if (sent > 0) append("\n$model · billed ${s.billedInput} in + ${s.billedOutput} out · ${s.costMsat} msat")
+        append("\nWhat left the phone:")
+        s.fragments.forEach { f ->
+            val where = if (f.onPhone) "📱 kept" else "→ mint"
+            val err = f.error?.let { " (failed: $it)" } ?: ""
+            append("\n$where · ${f.text}$err")
+        }
     }
-    Spacer(Modifier.height(4.dp))
-    Text("What left the phone", style = MaterialTheme.typography.labelMedium)
-    s.fragments.forEach { f ->
-        val where = if (f.onPhone) "📱 kept" else "→ mint"
-        val err = f.error?.let { " (failed: $it)" } ?: ""
-        Text("$where · ${f.text}$err", style = MaterialTheme.typography.bodySmall, color = if (f.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+    WithInfo(detail) {
+        Text("🔒 ${s.fragments.size} fragments · ${s.costMsat} msat", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+    }
+    s.fragments.filter { it.error != null }.forEach { f ->
+        Text("Fragment failed: ${f.error}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
     if (s.problems.isNotEmpty()) {
         Text("Billing mismatch, flagged against this mint:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
