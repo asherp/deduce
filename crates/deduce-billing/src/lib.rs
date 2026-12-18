@@ -27,6 +27,7 @@
 //! fewer cached tokens than the wallet's bound, or arithmetic that does not
 //! follow the rule, is an overcharge, and [`check`] reports it.
 
+pub mod compaction;
 pub mod prefix;
 pub mod prompt;
 

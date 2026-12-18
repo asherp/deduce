@@ -18,6 +18,8 @@ import org.robolectric.annotation.GraphicsMode
 import uniffi.deduce_ffi.BillingFlag
 import uniffi.deduce_ffi.CacheTerms
 import uniffi.deduce_ffi.ChatReply
+import uniffi.deduce_ffi.CompactionAdvice
+import uniffi.deduce_ffi.CompactionTerms
 import uniffi.deduce_ffi.Direction
 import uniffi.deduce_ffi.MintSummary
 import uniffi.deduce_ffi.ModelBalance
@@ -30,6 +32,7 @@ import uniffi.deduce_ffi.SplitReply
 class FakeWallet(
     connected: Boolean = true,
     cheated: Boolean = false,
+    longPrompt: Boolean = false,
     override val setupDone: Boolean = true,
     override val local: LocalState = LocalState.Absent,
     split: Boolean = false,
@@ -47,8 +50,15 @@ class FakeWallet(
         operator = "devnet",
         jurisdiction = "XX",
         models = listOf(
-            ModelPrice("qwen3-0.6b", 200_000uL, 700_000uL, 2048u, "Qwen/Qwen3-0.6B", CacheTerms(100_000u, 300uL, 16u, 32u)),
-            ModelPrice("gemma3-4b", 80_000uL, 300_000uL, 512u, "unsloth/gemma-3-4b-it", CacheTerms(100_000u, 300uL, 16u, 32u)),
+            // Compaction hints as deduce_billing::compaction derives them for these prices.
+            ModelPrice(
+                "qwen3-0.6b", 200_000uL, 700_000uL, 2048u, "Qwen/Qwen3-0.6B", CacheTerms(100_000u, 300uL, 16u, 32u),
+                CompactionTerms(7u, 16_384uL, 32_768uL, 512uL, 550_214u),
+            ),
+            ModelPrice(
+                "gemma3-4b", 80_000uL, 300_000uL, 512u, "unsloth/gemma-3-4b-it", CacheTerms(100_000u, 300uL, 16u, 32u),
+                CompactionTerms(7u, 16_384uL, 32_768uL, 512uL, 560_543u),
+            ),
         ),
         acceptedMints = listOf("http://127.0.0.1:38013"),
     )
@@ -60,7 +70,9 @@ class FakeWallet(
     override val busy = false
     override var notice: String? by mutableStateOf(null)
     // Same 384-token system prompt as the last request: 384 cached at 10%.
-    override val promptCount = PromptCount(418uL, true, null, 384uL, 73uL)
+    override val promptCount =
+        if (longPrompt) PromptCount(21_877uL, true, null, 21_504uL, 2_524uL, CompactionAdvice.COMPACT_NOW)
+        else PromptCount(418uL, true, null, 384uL, 73uL, CompactionAdvice.KEEP)
     private val honest = ChatReply(
         content = "A Cashu mint issues blind-signed ecash tokens and redeems them, without learning who holds or spends which token.",
         inputTokens = 412uL, outputTokens = 26uL, inputPaid = 412uL, outputPaid = 512uL, change = 486uL, inputChange = 345uL,
@@ -150,11 +162,12 @@ class ScreenshotTest {
     @Test fun chatDark() = shot("5-chat-dark", FakeWallet(), 0, dark = true)
     @Test fun mismatchChat() = shot("6-mismatch-chat", FakeWallet(cheated = true), 0)
     @Test fun mismatchMint() = shot("7-mismatch-mint", FakeWallet(cheated = true), 2)
-    @Test fun setupAsk() = shot("8-setup-ask", FakeWallet(connected = false, setupDone = false), 0)
-    @Test fun setupConfirm() = shot("9-setup-confirm", FakeWallet(connected = false, setupDone = false), 0, setupStep = 1)
+    @Test fun compactionChat() = shot("8-compaction-chat", FakeWallet(longPrompt = true), 0)
+    @Test fun setupAsk() = shot("9-setup-ask", FakeWallet(connected = false, setupDone = false), 0)
+    @Test fun setupConfirm() = shot("10-setup-confirm", FakeWallet(connected = false, setupDone = false), 0, setupStep = 1)
     @Test fun privacyDownloading() =
-        shot("10-privacy-downloading", FakeWallet(local = LocalState.Downloading(1_130_000_000L, GEMMA3_4B.bytes, "Waiting for Wi-Fi")), 3)
-    @Test fun privacyReady() = shot("11-privacy-ready", FakeWallet(local = LocalState.Ready, split = true), 3)
-    @Test fun splitChat() = shot("12-split-chat", FakeWallet(local = LocalState.Ready, split = true), 0)
-    @Test fun splitChatDark() = shot("13-split-chat-dark", FakeWallet(local = LocalState.Ready, split = true), 0, dark = true)
+        shot("11-privacy-downloading", FakeWallet(local = LocalState.Downloading(1_130_000_000L, GEMMA3_4B.bytes, "Waiting for Wi-Fi")), 3)
+    @Test fun privacyReady() = shot("12-privacy-ready", FakeWallet(local = LocalState.Ready, split = true), 3)
+    @Test fun splitChat() = shot("13-split-chat", FakeWallet(local = LocalState.Ready, split = true), 0)
+    @Test fun splitChatDark() = shot("14-split-chat-dark", FakeWallet(local = LocalState.Ready, split = true), 0, dark = true)
 }

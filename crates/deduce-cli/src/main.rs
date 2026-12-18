@@ -130,6 +130,16 @@ async fn run(cli: Cli) -> Result<(), String> {
                         c.min_prefix_tokens
                     );
                 }
+                if let Some(h) = &o.compaction {
+                    println!(
+                        "  {:<24} compact at {} prompt tokens (pays off after {} turns); log2 past {}, {}-token blocks",
+                        "",
+                        h.trigger_tokens,
+                        h.breakeven_turns,
+                        h.log2_switch_tokens.map_or("-".into(), |t| t.to_string()),
+                        1u64 << h.summary_block_log2.min(63)
+                    );
+                }
             }
             println!("accepts ecash from:");
             for m in &i.accepted_mints {

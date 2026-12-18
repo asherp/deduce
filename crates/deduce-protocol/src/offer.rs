@@ -91,6 +91,47 @@ pub struct ModelOffer {
     /// How the mint bills cached input. `None`: no cache discount.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheRules>,
+    /// When a wallet should compact its conversation with this model, given
+    /// this mint's prices. Advice only: billing never depends on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<CompactionHints>,
+}
+
+/// The mint's advice on when compacting a conversation pays off at its
+/// prices. Derived by `deduce_billing::compaction` from the offer's prices,
+/// its cache rule, and the two stated assumptions below.
+///
+/// A wallet keeps a conversation verbatim until the prompt reaches
+/// `trigger_tokens`, then summarizes it once. Past `log2_switch_tokens` of
+/// conversation it switches to log2 ("binary counter") compaction: recent
+/// turns verbatim, older ones in summary blocks of `2^summary_block_log2`
+/// tokens, where a level-j block covers 2^j leaf summaries and two blocks of
+/// one level merge into one of the next, like a Cashu swap of two 2^j notes
+/// for one 2^(j+1) note. See docs/compaction.md.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionHints {
+    /// Turns, each within the cache TTL of the last, after which replacing
+    /// the context by its summary has paid for the summary call.
+    pub breakeven_turns: u32,
+    /// Prompt size (a power of two) at which to compact once.
+    pub trigger_tokens: u64,
+    /// Conversation size (a power of two, counting every token ever sent
+    /// verbatim) past which to use log2 compaction: where compacting at the
+    /// trigger would start summarizing its own summaries, so the earliest
+    /// turns fade at every fold. `None`: the mint gives no advice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log2_switch_tokens: Option<u64>,
+    /// What log2 costs over compacting at the trigger, per million, in the
+    /// mint's simulation of a long conversation (each turn's tail is reread
+    /// once after its leaf summary). `None`: log2 is no dearer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log2_premium_ppm: Option<u32>,
+    /// Summary blocks are 2^k tokens. A whole number of cache blocks.
+    pub summary_block_log2: u8,
+    /// Assumed summary size as a share of what it summarizes, per million.
+    pub summary_ratio_ppm: u32,
+    /// Assumed tokens added per turn (prompt plus reply).
+    pub turn_tokens: u32,
 }
 
 /// The mint's published rule for which input tokens count as cached.

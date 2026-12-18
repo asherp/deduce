@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use deduce_billing::compaction::{Advice, advise};
 use deduce_client::deduce_protocol::{Direction as PDirection, ModelId, TokenizerRef};
 use deduce_client::{Client, ClientError};
 
@@ -54,6 +55,30 @@ pub struct CacheTerms {
     pub min_prefix_tokens: u32,
 }
 
+/// The mint's advice on when to compact a conversation with a model.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CompactionTerms {
+    /// Turns after which a summary has paid for itself.
+    pub breakeven_turns: u32,
+    /// Prompt size at which to summarize once.
+    pub trigger_tokens: u64,
+    /// Conversation size past which to switch to log2 compaction.
+    pub log2_switch_tokens: Option<u64>,
+    /// Log2 summary blocks are this many tokens (a power of two).
+    pub summary_block_tokens: u64,
+    /// Extra cost of log2 over summarizing at the trigger, per million.
+    pub log2_premium_ppm: Option<u32>,
+}
+
+/// What to do with a conversation of this size, by the mint's hints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CompactionAdvice {
+    /// No hints, or below the trigger.
+    Keep,
+    CompactNow,
+    Log2,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ModelPrice {
     pub model: String,
@@ -65,6 +90,8 @@ pub struct ModelPrice {
     pub tokenizer: String,
     /// None: no cache discount.
     pub cache: Option<CacheTerms>,
+    /// None: the mint gives no compaction advice.
+    pub compaction: Option<CompactionTerms>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -94,6 +121,8 @@ pub struct PromptCount {
     pub cached: u64,
     /// Input units the bill comes to at most; the rest comes back.
     pub input_units: u64,
+    /// Whether this prompt is past the mint's compaction thresholds.
+    pub advice: CompactionAdvice,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -205,6 +234,13 @@ impl DeduceWallet {
                         block_tokens: c.block_tokens,
                         min_prefix_tokens: c.min_prefix_tokens,
                     }),
+                    compaction: o.compaction.map(|h| CompactionTerms {
+                        breakeven_turns: h.breakeven_turns,
+                        trigger_tokens: h.trigger_tokens,
+                        log2_switch_tokens: h.log2_switch_tokens,
+                        summary_block_tokens: 1u64 << h.summary_block_log2.min(63),
+                        log2_premium_ppm: h.log2_premium_ppm,
+                    }),
                 })
                 .collect(),
             accepted_mints: i.accepted_mints.into_iter().map(|m| m.url).collect(),
@@ -227,8 +263,16 @@ impl DeduceWallet {
     }
 
     pub async fn count_prompt(&self, model: String, system: Option<String>, prompt: String) -> Result<PromptCount, DeduceError> {
-        let c = self.inner.count_prompt(&ModelId::new(model), &Client::messages(system.as_deref(), &prompt)).await?;
-        Ok(PromptCount { tokens: c.tokens, exact: c.exact, note: c.note, cached: c.cached, input_units: c.input_units })
+        let model = ModelId::new(model);
+        let c = self.inner.count_prompt(&model, &Client::messages(system.as_deref(), &prompt)).await?;
+        // One prompt is the whole conversation the wallet sends for now.
+        let info = self.inner.info().await?;
+        let advice = match info.offer(&model).and_then(|o| o.compaction.as_ref()).map(|h| advise(h, c.tokens, c.tokens)) {
+            Some(Advice::CompactNow) => CompactionAdvice::CompactNow,
+            Some(Advice::Log2 { .. }) => CompactionAdvice::Log2,
+            _ => CompactionAdvice::Keep,
+        };
+        Ok(PromptCount { tokens: c.tokens, exact: c.exact, note: c.note, cached: c.cached, input_units: c.input_units, advice })
     }
 
     /// Pay for and send one prompt. `max_tokens` of None uses the default cap.

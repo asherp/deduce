@@ -171,6 +171,7 @@ mod tests {
                     max_output_tokens: 4096,
                     chat_template: None,
                     cache: None,
+                    compaction: None,
                 }],
             },
         }
