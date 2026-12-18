@@ -7,7 +7,8 @@ bound to Kotlin with UniFFI in `crates/deduce-ffi`). Built for a Pixel 10
 What it does:
 
 - **Mint**: set the mint URL, see its models, prices (sat per million tokens),
-  tokenizer and the mints whose ecash it accepts. Move units out as a token, or
+  tokenizer, cache rule, compaction advice (see `docs/compaction.md`) and the
+  mints whose ecash it accepts. Move units out as a token, or
   receive a unit token.
 - **Buy**: pick a model and `in`/`out`, paste sat ecash (`cashuA…`/`cashuB…`)
   from an accepted mint, get `<model>:in` or `<model>:out` units.
@@ -15,7 +16,8 @@ What it does:
   cap (default 512, capped at the mint's limit). The prompt is counted live
   with the model's own tokenizer and chat template; that many input units and
   the whole cap in output units are paid; unused output comes back as change.
-  Each answer shows what was paid, what came back, and the cost in msat.
+  Each answer shows what was paid, what came back, and the cost in msat. Once a
+  prompt passes the mint's compaction trigger, a line says so.
 
 Units live only in the app's private storage. Uninstalling deletes them, so send
 them out as a token first if you want to keep them.

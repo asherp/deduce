@@ -71,6 +71,7 @@ fn mint(url: &str, operator: &str, trusted: bool) -> KnownMint {
                 max_output_tokens: 4096,
                 chat_template: None,
                 cache: None,
+                compaction: None,
             }],
         },
     }

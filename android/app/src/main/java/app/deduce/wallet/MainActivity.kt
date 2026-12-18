@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import uniffi.deduce_ffi.CompactionAdvice
 import uniffi.deduce_ffi.Direction
 import uniffi.deduce_ffi.ModelPrice
 
@@ -208,11 +209,27 @@ private fun ChatScreen(vm: WalletUi) = NeedsMint(vm) {
                 onClick = { vm.ask(system, prompt, cap.toUIntOrNull()) { prompt = "" } },
             ) { Text("Send") }
         }
+        CompactionHint(vm)
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
             items(vm.history) { ex -> ExchangeCard(ex) }
         }
     }
+}
+
+/** The mint's compaction advice, once the prompt passes its thresholds. */
+@Composable
+private fun CompactionHint(vm: WalletUi) {
+    val c = vm.promptCount ?: return
+    val h = vm.mint?.models?.firstOrNull { it.model == vm.model }?.compaction ?: return
+    val text = when (c.advice) {
+        CompactionAdvice.KEEP -> return
+        CompactionAdvice.COMPACT_NOW ->
+            "Past this mint's ${tok(h.triggerTokens)} compaction trigger: a summary pays for itself after ${h.breakevenTurns} turns"
+        CompactionAdvice.LOG2 ->
+            "Past ${tok(h.log2SwitchTokens ?: 0uL)}: this mint suggests log2 compaction, ${h.summaryBlockTokens}-token summary blocks"
+    }
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.padding(top = 6.dp))
 }
 
 @Composable
@@ -249,6 +266,10 @@ private fun pct(ppm: UInt): String {
     val p = ppm.toDouble() / 10_000.0
     return if (p == Math.floor(p)) "${p.toLong()}%" else "$p%"
 }
+
+private fun tok(n: ULong): String = if (n >= 1024uL && n % 1024uL == 0uL) "${n / 1024uL}k" else n.toString()
+
+private fun pctRound(ppm: UInt) = "${(ppm.toDouble() / 10_000.0).toInt()}%"
 
 private fun sat(msatPerMtok: ULong): String {
     val s = msatPerMtok.toDouble() / 1000.0
@@ -336,6 +357,16 @@ private fun MintScreen(vm: WalletUi) {
                     p.cache?.let { c ->
                         Text(
                             "cached input ${pct(c.cachedInputPpm)} of a unit · ${c.ttlSecs} s TTL · ${c.blockTokens}-token blocks · min ${c.minPrefixTokens}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    p.compaction?.let { h ->
+                        val log2 = h.log2SwitchTokens?.let { s ->
+                            val extra = h.log2PremiumPpm?.let { " (+${pctRound(it)} cost)" } ?: ""
+                            " · log2 past ${tok(s)}, ${h.summaryBlockTokens}-token blocks$extra"
+                        } ?: ""
+                        Text(
+                            "compact at ${tok(h.triggerTokens)} tokens, pays off after ${h.breakevenTurns} turns$log2",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
