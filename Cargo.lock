@@ -1262,9 +1262,11 @@ dependencies = [
 name = "deduce-ffi"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "deduce-billing",
  "deduce-client",
  "deduce-core",
+ "deduce-mint",
  "thiserror",
  "tokio",
  "uniffi",
@@ -1290,6 +1292,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "toml",

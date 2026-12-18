@@ -30,6 +30,28 @@ What it does:
   the phone. The Privacy tab shows progress, turns splitting on or off, and
   removes the model. Without it, chats go straight to the mint as before.
 
+- **Share** (run a mint on this phone): once the model is on the phone, the
+  phone can run its own deduce mint (`deduce_mint::phone`) that serves that
+  model to wallets on the same network: nearby phones on the same Wi-Fi or on
+  this phone's hotspot, with no internet anywhere. It listens on port 3338,
+  announces itself over mDNS (`_deduce._tcp`) so other Deduce wallets list it
+  under Mint → Nearby, and keeps running with the screen off behind a
+  foreground-service notification. Payment works offline two ways:
+  - **Vouchers**: single-use codes the owner makes (`deduce-voucher:…`), good
+    only at this mint, pasted into Buy like a token. "Use it in this wallet"
+    connects the owner's own wallet over loopback and funds it this way.
+  - **Sat ecash from accepted mints**: redeemed at once when that mint can be
+    reached. Offline, the phone takes it on trust if its DLEQ proofs check out
+    against that mint's keys (saved while online), never the same proofs twice,
+    and only up to a limit the owner sets (default 1,000 sat); it redeems them
+    once back online (every minute, or "Redeem now") and reports any that were
+    already spent elsewhere.
+
+  The mint bills the model's own token counts (the wallet prepays a generous
+  estimate and gets the rest back), keeps its keys in the app's storage so
+  units sold stay good across restarts, and runs one question at a time on the
+  same loaded model the wallet splits with.
+
 Units live only in the app's private storage. Uninstalling deletes them, so send
 them out as a token first if you want to keep them.
 

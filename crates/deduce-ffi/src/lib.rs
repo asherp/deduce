@@ -10,7 +10,9 @@ use deduce_billing::compaction::{Advice, advise};
 use deduce_client::deduce_protocol::{Direction as PDirection, ModelId, TokenizerRef};
 use deduce_client::{Client, ClientError};
 
+mod phone;
 mod split;
+pub use phone::*;
 pub use split::*;
 
 uniffi::setup_scaffolding!();

@@ -54,6 +54,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +71,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import uniffi.deduce_ffi.CompactionAdvice
 import uniffi.deduce_ffi.Direction
 import uniffi.deduce_ffi.ModelPrice
+import uniffi.deduce_ffi.PhoneMintStatus
 import uniffi.deduce_ffi.SplitReply
 
 class MainActivity : ComponentActivity() {
@@ -84,7 +86,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Tab(val label: String, val glyph: String) { Chat("Chat", "💬"), Buy("Buy", "＋"), Mint("Mint", "⚙"), Privacy("Privacy", "🔒") }
+private enum class Tab(val label: String, val glyph: String) { Chat("Chat", "💬"), Buy("Buy", "＋"), Mint("Mint", "⚙"), Privacy("Privacy", "🔒"), Share("Share", "📡") }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -129,6 +131,7 @@ fun App(vm: WalletUi = viewModel<WalletViewModel>(), initialTab: Int? = null, se
                 Tab.Buy -> BuyScreen(vm)
                 Tab.Mint -> MintScreen(vm)
                 Tab.Privacy -> PrivacyScreen(vm)
+                Tab.Share -> ShareScreen(vm)
             }
         }
     }
@@ -394,6 +397,7 @@ private fun MintScreen(vm: WalletUi) {
             Button(enabled = !vm.busy, onClick = { vm.connect(url) }) { Text("Connect") }
             OutlinedButton(enabled = !vm.busy && vm.connected, onClick = { vm.refresh() }) { Text("Refresh") }
         }
+        NearbyList(vm) { url = it; vm.connect(it) }
         val m = vm.mint ?: return@Column
         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -600,5 +604,168 @@ private fun SettingRow(title: String, detail: String, on: Boolean, set: (Boolean
         }
         Spacer(Modifier.width(8.dp))
         Switch(checked = on, onCheckedChange = set)
+    }
+}
+
+/** Mints nearby phones announce on this network (another phone's Share tab). */
+@Composable
+private fun NearbyList(vm: WalletUi, connect: (String) -> Unit) {
+    DisposableEffect(Unit) {
+        vm.watchNearby(true)
+        onDispose { vm.watchNearby(false) }
+    }
+    if (vm.nearby.isEmpty()) return
+    Text("Nearby", style = MaterialTheme.typography.titleSmall)
+    vm.nearby.forEach { n ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("📡 ${n.name}", style = MaterialTheme.typography.bodyLarge)
+                Text(n.url, style = MaterialTheme.typography.bodySmall)
+            }
+            OutlinedButton(enabled = !vm.busy && n.url != vm.mintUrl, onClick = { connect(n.url) }) {
+                Text(if (n.url == vm.mintUrl) "Connected" else "Connect")
+            }
+        }
+    }
+}
+
+private fun satPerM(msatPerMtok: Long) = sat(msatPerMtok.toULong())
+
+private fun msatPerMtok(satText: String): Long? = satText.toDoubleOrNull()?.takeIf { it > 0 }?.let { Math.round(it * 1000) }
+
+/** Run a mint on this phone so nearby phones can use its model, no internet needed. */
+@Composable
+private fun ShareScreen(vm: WalletUi) {
+    val ctx = LocalContext.current
+    Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Share this phone's model", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Run a mint on this phone. Phones on the same Wi-Fi, or on this phone's hotspot, buy units from it and ask " +
+                "${vm.localModel.name} here. Nothing needs the internet: the model, the mint and the payments all stay between the phones.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (vm.local != LocalState.Ready && vm.local != LocalState.Loading) {
+            Card(Modifier.fillMaxWidth()) {
+                Text(
+                    "Download ${vm.localModel.name} in the Privacy tab first (${gb(vm.localModel.bytes)}). The mint serves that model.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+            return@Column
+        }
+        val st = vm.serving
+        if (st == null) MintSetup(vm) else MintRunning(vm, st, ctx)
+    }
+}
+
+@Composable
+private fun MintSetup(vm: WalletUi) {
+    val d = vm.mintSettings
+    var name by rememberSaveable { mutableStateOf(d.name) }
+    var inSat by rememberSaveable { mutableStateOf(satPerM(d.inputMsatPerMtok)) }
+    var outSat by rememberSaveable { mutableStateOf(satPerM(d.outputMsatPerMtok)) }
+    var accepted by rememberSaveable { mutableStateOf(d.acceptedMints.ifEmpty { vm.mint?.acceptedMints ?: emptyList() }.joinToString("\n")) }
+    var cap by rememberSaveable { mutableStateOf(d.maxUnverifiedSat.toString()) }
+    OutlinedTextField(name, { name = it }, label = { Text("Name nearby phones see") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(inSat, { inSat = it }, label = { Text("Input, sat / M") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+        OutlinedTextField(outSat, { outSat = it }, label = { Text("Output, sat / M") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+    }
+    Text("Price per million tokens. Your own wallet and anyone you give a voucher pay nothing.", style = MaterialTheme.typography.bodySmall)
+    OutlinedTextField(accepted, { accepted = it }, label = { Text("Accept sat ecash from (one mint per line)") }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4)
+    OutlinedTextField(cap, { cap = it.filter(Char::isDigit) }, label = { Text("Unchecked ecash limit, sat") }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+    Text(
+        "With no internet, this phone cannot ask those mints whether ecash was already spent. It still takes ecash they signed " +
+            "(checked with their keys, saved while online), up to this limit, and redeems it once it is back online. " +
+            "If someone spent it twice, that is your loss.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    val inP = msatPerMtok(inSat)
+    val outP = msatPerMtok(outSat)
+    Button(
+        enabled = !vm.busy && inP != null && outP != null && name.isNotBlank(),
+        onClick = {
+            vm.startPhoneMint(
+                d.copy(
+                    name = name.trim(),
+                    inputMsatPerMtok = inP!!,
+                    outputMsatPerMtok = outP!!,
+                    acceptedMints = accepted.lines().map { it.trim() }.filter { it.isNotBlank() },
+                    maxUnverifiedSat = cap.toLongOrNull() ?: 0L,
+                ),
+            )
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("Start the mint") }
+    Text("Keeps running with the screen off, with a notification, until you stop it. Each question runs ${vm.localModel.name} here, one at a time.", style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun MintRunning(vm: WalletUi, st: PhoneMintStatus, ctx: Context) {
+    var voucherSat by rememberSaveable { mutableStateOf("20") }
+    var voucher by rememberSaveable { mutableStateOf<String?>(null) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("📡 ${vm.mintSettings.name}", style = MaterialTheme.typography.titleMedium)
+            Text("Serving ${vm.localModel.name} as gemma3-4b", style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(4.dp))
+            Text("Nearby phones connect to", style = MaterialTheme.typography.titleSmall)
+            if (vm.lanAddresses.isEmpty()) {
+                Text("No Wi-Fi or hotspot right now. Turn on the hotspot or join a Wi-Fi network.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            vm.lanAddresses.forEach { a ->
+                SelectionContainer { Text("http://$a:${st.port}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyLarge) }
+            }
+            Text("Deduce wallets on the same network also list it under Mint → Nearby.", style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(4.dp))
+            val now = if (st.active > 0uL) " · ${st.active} running now" else ""
+            Text("Answered ${st.requests} questions · ${st.inputTokens} tokens in, ${st.outputTokens} out$now", style = MaterialTheme.typography.bodyMedium)
+            if (st.failed > 0uL) Text("${st.failed} failed", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+    }
+    if (vm.onOwnMint) {
+        Text("This wallet uses this mint. Ask in the Chat tab.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+    } else {
+        OutlinedButton(enabled = !vm.busy, onClick = { vm.useOwnMint() }, modifier = Modifier.fillMaxWidth()) { Text("Use it in this wallet (free units)") }
+    }
+    HorizontalDivider()
+    Text("Give a friend units", style = MaterialTheme.typography.titleSmall)
+    Text("A voucher is a single-use code good only at this mint. They paste it into Buy, like a token.", style = MaterialTheme.typography.bodySmall)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(voucherSat, { voucherSat = it.filter(Char::isDigit) }, label = { Text("Worth, sat") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(140.dp))
+        Button(enabled = (voucherSat.toULongOrNull() ?: 0uL) > 0uL, onClick = {
+            vm.makeVoucher(voucherSat.toULong()) {
+                voucher = it
+                copy(ctx, it)
+                vm.notice = "Voucher copied to clipboard"
+            }
+        }) { Text("Make voucher") }
+    }
+    voucherSat.toULongOrNull()?.let { s ->
+        val inUnits = s * 1_000_000_000uL / vm.mintSettings.inputMsatPerMtok.toULong()
+        val outUnits = s * 1_000_000_000uL / vm.mintSettings.outputMsatPerMtok.toULong()
+        Text("Buys $inUnits input or $outUnits output tokens", style = MaterialTheme.typography.bodySmall)
+    }
+    voucher?.let { SelectionContainer { Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) } }
+    HorizontalDivider()
+    Text("Ecash taken offline", style = MaterialTheme.typography.titleSmall)
+    Text(
+        "${st.pendingSat} sat waiting to be redeemed (${st.pendingTokens} tokens) · ${st.settledSat} sat redeemed" +
+            if (st.lostSat > 0uL) " · ${st.lostSat} sat already spent elsewhere" else "",
+        style = MaterialTheme.typography.bodySmall,
+        color = if (st.lostSat > 0uL) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+    )
+    st.unpreparedMints?.takeIf { it.isNotEmpty() }?.let {
+        Text("Keys not saved yet for ${it.joinToString()}: their ecash is only taken while they can be reached.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+    }
+    Text("Given away in vouchers so far: ${st.voucherSat} sat worth.", style = MaterialTheme.typography.bodySmall)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(enabled = !vm.busy && st.pendingTokens > 0u, onClick = { vm.settleOffline() }) { Text("Redeem now") }
+        Button(onClick = { vm.stopPhoneMint() }) { Text("Stop the mint") }
     }
 }

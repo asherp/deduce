@@ -50,10 +50,9 @@ impl LlamaLocalModel {
         })
     }
 
-    /// Prompt tokens for a chat request, counted with this model's own
-    /// tokenizer after applying its chat template (with the generation
-    /// prompt), the way an OpenAI-compatible server bills `prompt_tokens`.
-    pub fn count_chat_tokens(&self, messages: &[deduce_protocol::ChatMessage]) -> Result<usize, String> {
+    /// Render a chat with this model's own template, with the generation
+    /// prompt, as an OpenAI-compatible server would.
+    fn render_chat(&self, messages: &[deduce_protocol::ChatMessage]) -> Result<String, String> {
         let tmpl = self.model.chat_template(None).map_err(|e| e.to_string())?;
         let msgs = messages
             .iter()
@@ -66,8 +65,26 @@ impl LlamaLocalModel {
                 LlamaChatMessage::new(role.into(), m.content.clone()).map_err(|e| e.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let text = self.model.apply_chat_template(&tmpl, &msgs, true).map_err(|e| e.to_string())?;
-        Ok(self.prompt_tokens(&text).len())
+        self.model.apply_chat_template(&tmpl, &msgs, true).map_err(|e| e.to_string())
+    }
+
+    /// Prompt tokens for a chat request, counted with this model's own
+    /// tokenizer after applying its chat template (with the generation
+    /// prompt), the way an OpenAI-compatible server bills `prompt_tokens`.
+    pub fn count_chat_tokens(&self, messages: &[deduce_protocol::ChatMessage]) -> Result<usize, String> {
+        Ok(self.prompt_tokens(&self.render_chat(messages)?).len())
+    }
+
+    /// Answer a chat, as a model server would: returns the reply and its
+    /// usage (prompt tokens as billed, completion tokens generated).
+    pub fn chat(
+        &self,
+        messages: &[deduce_protocol::ChatMessage],
+        max_tokens: u32,
+    ) -> Result<(String, deduce_protocol::Usage), String> {
+        let tokens = self.prompt_tokens(&self.render_chat(messages)?);
+        let (text, generated) = self.generate_tokens(&tokens, max_tokens, None)?;
+        Ok((text, deduce_protocol::Usage { input_tokens: tokens.len() as u64, output_tokens: generated as u64 }))
     }
 
     /// Tokenize a templated prompt the way llama.cpp's own server does:
@@ -122,7 +139,18 @@ impl LlamaLocalModel {
         max_tokens: u32,
         grammar: Option<&str>,
     ) -> Result<String, String> {
-        let text = self.templated(prompt)?;
+        let tokens = self.prompt_tokens(&self.templated(prompt)?);
+        Ok(self.generate_tokens(&tokens, max_tokens, grammar)?.0)
+    }
+
+    /// Generate from prompt tokens. Returns the text and how many tokens
+    /// were generated (end-of-generation not counted).
+    fn generate_tokens(
+        &self,
+        tokens: &[llama_cpp_2::token::LlamaToken],
+        max_tokens: u32,
+        grammar: Option<&str>,
+    ) -> Result<(String, usize), String> {
         let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(self.n_ctx));
         let mut ctx = self
             .model
@@ -130,7 +158,6 @@ impl LlamaLocalModel {
             .map_err(|e| e.to_string())?;
         let vocab = self.model.vocab();
 
-        let tokens = self.prompt_tokens(&text);
         if tokens.len() + max_tokens as usize > self.n_ctx as usize {
             return Err(format!(
                 "prompt of {} tokens plus {max_tokens} output exceeds context",
@@ -139,7 +166,7 @@ impl LlamaLocalModel {
         }
         let mut batch = LlamaBatch::new(self.n_ctx as usize, 1);
         batch
-            .add_sequence(&tokens, 0, false)
+            .add_sequence(tokens, 0, false)
             .map_err(|e| e.to_string())?;
         ctx.decode(&mut batch).map_err(|e| e.to_string())?;
 
@@ -165,6 +192,7 @@ impl LlamaLocalModel {
             pos += 1;
             ctx.decode(&mut batch).map_err(|e| e.to_string())?;
         }
-        String::from_utf8(vocab.detokenize(&out, true, false)).map_err(|e| e.to_string())
+        let text = String::from_utf8(vocab.detokenize(&out, true, false)).map_err(|e| e.to_string())?;
+        Ok((text, out.len()))
     }
 }

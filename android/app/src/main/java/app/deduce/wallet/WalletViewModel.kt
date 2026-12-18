@@ -20,6 +20,7 @@ import uniffi.deduce_ffi.DeduceWallet
 import uniffi.deduce_ffi.Direction
 import uniffi.deduce_ffi.MintSummary
 import uniffi.deduce_ffi.ModelBalance
+import uniffi.deduce_ffi.PhoneMintStatus
 import uniffi.deduce_ffi.PromptCount
 import uniffi.deduce_ffi.LocalEngine
 import uniffi.deduce_ffi.SplitReply
@@ -71,12 +72,115 @@ class WalletViewModel(app: Application) : AndroidViewModel(app), WalletUi {
     override var trustSpecific by mutableStateOf(prefs.getBoolean("trust_specific", false))
         private set
     override val freeBytes: Long get() = downloads.freeBytes()
-    private var engine: LocalEngine? = null
     private var watchJob: Job? = null
+
+    override var mintSettings by mutableStateOf(loadMintSettings())
+        private set
+    override var serving by mutableStateOf<PhoneMintStatus?>(OnPhone.mint?.status())
+        private set
+    override var lanAddresses by mutableStateOf(lanAddresses())
+        private set
+    override var nearby by mutableStateOf<List<NearbyMint>>(emptyList())
+        private set
+    private val nearbyMints = NearbyMints(app) { found -> viewModelScope.launch { nearby = found } }
+    private var statusJob: Job? = null
 
     init {
         if (mintUrl.isNotBlank()) connect(mintUrl)
         if (local is LocalState.Downloading || local is LocalState.Verifying) watchDownload()
+        if (serving != null) followMint()
+    }
+
+    private fun loadMintSettings(): PhoneMintSettings {
+        val d = PhoneMintSettings()
+        return PhoneMintSettings(
+            name = prefs.getString("pm_name", null) ?: d.name,
+            port = prefs.getInt("pm_port", d.port),
+            inputMsatPerMtok = prefs.getLong("pm_in", d.inputMsatPerMtok),
+            outputMsatPerMtok = prefs.getLong("pm_out", d.outputMsatPerMtok),
+            maxOutputTokens = prefs.getInt("pm_max_out", d.maxOutputTokens),
+            acceptedMints = prefs.getString("pm_accepted", null)?.split("\n")?.filter { it.isNotBlank() } ?: d.acceptedMints,
+            maxUnverifiedSat = prefs.getLong("pm_unverified", d.maxUnverifiedSat),
+        )
+    }
+
+    override fun startPhoneMint(s: PhoneMintSettings) = run {
+        mintSettings = s
+        prefs.edit()
+            .putString("pm_name", s.name).putInt("pm_port", s.port)
+            .putLong("pm_in", s.inputMsatPerMtok).putLong("pm_out", s.outputMsatPerMtok)
+            .putInt("pm_max_out", s.maxOutputTokens)
+            .putString("pm_accepted", s.acceptedMints.joinToString("\n"))
+            .putLong("pm_unverified", s.maxUnverifiedSat)
+            .apply()
+        val m = OnPhone.startMint(getApplication(), s, loadEngine())
+        serving = m.status()
+        lanAddresses = lanAddresses()
+        followMint()
+        notice = "Mint running: nearby phones can connect"
+    }
+
+    /** Refresh the mint's status while it runs. */
+    private fun followMint() {
+        statusJob?.cancel()
+        statusJob = viewModelScope.launch {
+            while (true) {
+                val m = OnPhone.mint ?: break
+                serving = m.status()
+                lanAddresses = lanAddresses()
+                delay(2000)
+            }
+            serving = null
+        }
+    }
+
+    override fun stopPhoneMint() {
+        statusJob?.cancel()
+        OnPhone.stopMint(getApplication())
+        serving = null
+        notice = "Mint stopped. Units sold stay good when it starts again."
+    }
+
+    override fun useOwnMint() = run {
+        val m = OnPhone.mint ?: return@run
+        val url = m.localUrl()
+        val w = DeduceWallet.open(dataDir, url)
+        val info = w.info(true)
+        wallet?.close()
+        wallet = w
+        mint = info
+        mintUrl = w.mintUrl()
+        prefs.edit().putString("mint_url", mintUrl).apply()
+        selectModel(info.models.first().model)
+        // Free for the owner: enough for a few dozen questions.
+        w.buy(model, Direction.INPUT, m.voucherForUnits(Direction.INPUT, 100_000uL))
+        w.buy(model, Direction.OUTPUT, m.voucherForUnits(Direction.OUTPUT, 50_000uL))
+        balances = w.balances()
+        flags = w.billingFlags(false)
+        notice = "This wallet now uses the mint on this phone"
+    }
+
+    override fun makeVoucher(sat: ULong, done: (String) -> Unit) {
+        val m = OnPhone.mint ?: return
+        done(m.voucher(sat))
+    }
+
+    override fun settleOffline() = run {
+        val m = OnPhone.mint ?: return@run
+        val before = m.status()
+        val after = m.settle()
+        serving = after
+        val redeemed = after.settledSat - before.settledSat
+        val lost = after.lostSat - before.lostSat
+        notice = when {
+            redeemed == 0uL && lost == 0uL && after.pendingTokens > 0u -> "Issuing mints still unreachable; will keep trying"
+            lost > 0uL -> "Redeemed $redeemed sat; $lost sat had already been spent elsewhere"
+            else -> "Redeemed $redeemed sat"
+        }
+    }
+
+    override fun watchNearby(on: Boolean) {
+        if (on) nearbyMints.start() else nearbyMints.stop()
     }
 
     override fun finishSetup(useLocal: Boolean, wifiOnly: Boolean) {
@@ -128,8 +232,9 @@ class WalletViewModel(app: Application) : AndroidViewModel(app), WalletUi {
 
     override fun removeModel() {
         watchJob?.cancel()
-        engine?.close()
-        engine = null
+        statusJob?.cancel()
+        serving = null
+        OnPhone.close(getApplication())
         downloads.remove()
         local = LocalState.Absent
         setSplit(false)
@@ -147,11 +252,10 @@ class WalletViewModel(app: Application) : AndroidViewModel(app), WalletUi {
     }
 
     private suspend fun loadEngine(): LocalEngine {
-        engine?.let { return it }
         val path = downloads.file?.absolutePath ?: throw IllegalStateException("No model file")
         local = LocalState.Loading
         try {
-            return LocalEngine.load(path, localModel.nCtx).also { engine = it }
+            return OnPhone.engine(path, localModel.nCtx)
         } finally {
             local = downloads.state()
         }
@@ -284,7 +388,8 @@ class WalletViewModel(app: Application) : AndroidViewModel(app), WalletUi {
     }
 
     override fun onCleared() {
+        nearbyMints.stop()
+        // The model and the mint outlive this screen (see OnPhone).
         wallet?.close()
-        engine?.close()
     }
 }

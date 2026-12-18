@@ -30,6 +30,7 @@ cdk-sqlite = { version = "0.18.8", default-features = false, features = ["mint",
 cdk-axum = "0.18.8"
 cdk-fake-wallet = "0.18.8"
 rand.workspace = true
+sha2 = "0.11"
 
 [dev-dependencies]
 cdk = { version = "0.18.8", default-features = false, features = ["mint", "wallet"] }

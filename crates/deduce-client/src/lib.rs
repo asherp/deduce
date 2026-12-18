@@ -211,6 +211,10 @@ impl Client {
     /// mint's accepted mints. Returns units received.
     pub async fn buy(&self, model: &ModelId, dir: Direction, payment_token: &str) -> Result<u64> {
         let token = payment_token.trim();
+        if deduce_protocol::voucher_msat(token).is_some() {
+            // Only the node that wrote it can check a voucher.
+            return Ok(self.account(model).await?.buy_with_ecash(dir, token).await?);
+        }
         let parsed = Token::from_str(token).map_err(|e| ClientError::Invalid(format!("not a Cashu token: {e}")))?;
         let info = self.info().await?;
         let from = parsed.mint_url().map_err(|e| ClientError::Invalid(e.to_string()))?.to_string();
