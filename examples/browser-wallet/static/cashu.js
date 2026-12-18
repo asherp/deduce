@@ -295,9 +295,11 @@ export class DeduceWallet {
       if (!pending.length) continue;
       const Ys = await Promise.all(pending.map(async (p) => compress(await hashToCurve(p.secret))));
       const { states } = await this.http("/v1/checkstate", { Ys });
-      const unspent = new Set(states.filter((s) => s.state !== "SPENT").map((s) => s.Y));
-      state[dir].push(...pending.filter((_, i) => unspent.has(Ys[i])));
-      state.pending[dir] = [];
+      // PENDING means the mint still holds them for a request in flight and
+      // may yet spend them, so they stay parked until it decides.
+      const byY = new Map(states.map((s) => [s.Y, s.state]));
+      state[dir].push(...pending.filter((_, i) => byY.get(Ys[i]) === "UNSPENT"));
+      state.pending[dir] = pending.filter((_, i) => byY.get(Ys[i]) === "PENDING");
     }
     this.write(state);
   }
@@ -318,8 +320,11 @@ export class DeduceWallet {
       await this.recoverPending();
       throw e;
     }
-    // One blank per bit of the largest possible change.
+    // One blank per bit of the largest possible change, in each unit. Input
+    // change covers cached tokens billed at the cached rate, or a prompt
+    // that counted lower than what was paid.
     const blanks = await this.outputs("out", Array(maxTokens.toString(2).length).fill(0));
+    const inBlanks = await this.outputs("in", Array(Math.max(promptTokens, 1).toString(2).length).fill(0));
 
     let resp;
     try {
@@ -330,6 +335,7 @@ export class DeduceWallet {
         output_token: encodeToken(this.mintUrl, this.unit("out"), outputs),
         max_tokens: maxTokens,
         change_outputs: blanks.map((b) => b.message),
+        input_change_outputs: inBlanks.map((b) => b.message),
       });
     } catch (e) {
       // Tokens the mint released come back; tokens it kept are dropped.
@@ -341,16 +347,25 @@ export class DeduceWallet {
     if (sum(change) !== resp.change_amount) {
       throw new Error(`mint signed ${sum(change)} units of change but announced ${resp.change_amount}`);
     }
+    const inChange = this.unblind("in", resp.input_change || [], inBlanks);
+    if (sum(inChange) !== (resp.input_change_amount || 0)) {
+      throw new Error(`mint signed ${sum(inChange)} input units of change but announced ${resp.input_change_amount}`);
+    }
     const state = this.read();
     state.out.push(...change);
-    state.pending = { in: [], out: [] };
+    state.in.push(...inChange);
+    // Only this request's proofs were spent; others may still be in flight.
+    const sent = new Set([...inputs, ...outputs].map((p) => p.secret));
+    for (const dir of ["in", "out"]) state.pending[dir] = state.pending[dir].filter((p) => !sent.has(p.secret));
     this.write(state);
     return {
       content: resp.content,
       usage: resp.usage,
+      bill: resp.bill,
       inputPaid: promptTokens,
       outputPaid: maxTokens,
       change: resp.change_amount,
+      inputChange: resp.input_change_amount || 0,
     };
   }
 }

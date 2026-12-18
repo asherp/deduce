@@ -59,7 +59,8 @@ UPSTREAM_API_KEY=... cargo run -p deduce-mint -- mint.toml
 `examples/browser-wallet` is a small Flask app for trying a mint by hand. The wallet runs in
 the page (`static/cashu.js`, no dependencies): it blinds and unblinds in the browser and keeps
 its tokens in `localStorage`. Flask only serves the page, relays requests to the mint, and
-counts prompt tokens through a local `llama-server` so input is paid exactly.
+counts prompt tokens through a local `llama-server` so input is paid exactly. Input the mint bills
+at its cached rate comes back as input change.
 
 ```sh
 llama-server -m models/gemma-3-4b-it-Q4_K_M.gguf --alias gemma-3-4b-it -c 4096 --port 8080

@@ -133,7 +133,8 @@ $("composer").addEventListener("submit", (ev) => {
       textContent:
         `paid ${fmt(a.inputPaid)} in + ${fmt(a.outputPaid)} out · ` +
         `used ${fmt(a.usage.input_tokens)} in + ${fmt(a.usage.output_tokens)} out · ` +
-        `change ${fmt(a.change)} out`,
+        `change ${fmt(a.inputChange)} in + ${fmt(a.change)} out` +
+        (a.bill?.cached_tokens ? ` · ${fmt(a.bill.cached_tokens)} cached` : ""),
     }));
     status("");
   });
