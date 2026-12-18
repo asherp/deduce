@@ -3,6 +3,7 @@ package app.deduce.wallet
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -166,9 +167,11 @@ val SERVING = PhoneMintStatus(
 class ScreenshotTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun shot(name: String, wallet: WalletUi, tab: Int, dark: Boolean = false, setupStep: Int = 0) {
+    private fun shot(name: String, wallet: WalletUi, tab: Int, dark: Boolean = false, setupStep: Int = 0, infoOpen: Boolean = false) {
         compose.setContent {
-            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) { App(wallet, initialTab = tab, setupStep = setupStep) }
+            CompositionLocalProvider(LocalInfoOpen provides infoOpen) {
+                MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) { App(wallet, initialTab = tab, setupStep = setupStep) }
+            }
         }
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/$name.png")
     }
@@ -195,5 +198,9 @@ class ScreenshotTest {
         FakeWallet(connected = false, nearby = listOf(NearbyMint("Asher's Pixel", "http://10.42.0.1:3338"), NearbyMint("Sam's Pixel 9", "http://10.42.0.37:3338"))),
         2,
     )
+    // Every info chip opened, to show what the chips hold.
+    @Test fun mintInfo() = shot("19-mint-info-open", FakeWallet(), 2, infoOpen = true)
+    @Test fun shareSetupInfo() = shot("20-share-setup-info-open", FakeWallet(local = LocalState.Ready), 4, infoOpen = true)
+    @Test fun splitChatInfo() = shot("21-split-chat-info-open", FakeWallet(local = LocalState.Ready, split = true), 0, infoOpen = true)
     @Test fun splitChatDark() = shot("14-split-chat-dark", FakeWallet(local = LocalState.Ready, split = true), 0, dark = true)
 }
