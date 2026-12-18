@@ -187,16 +187,12 @@ private fun ChatScreen(vm: WalletUi) = NeedsMint(vm) {
         ModelPicker(vm)
         Spacer(Modifier.height(8.dp))
         if (vm.local == LocalState.Ready || vm.local == LocalState.Loading) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Split on this phone", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        if (vm.splitOn) "${vm.localModel.name} splits and scrubs each question; the mint gets fragments" else "Off: the whole prompt goes to the mint",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Switch(checked = vm.splitOn, onCheckedChange = { vm.setSplit(it) })
-            }
+            SettingRow(
+                "Split on this phone",
+                if (vm.splitOn) "${vm.localModel.name} splits and scrubs each question; the mint gets fragments" else "Off: the whole prompt goes to the mint",
+                vm.splitOn,
+                style = MaterialTheme.typography.titleSmall,
+            ) { vm.setSplit(it) }
         }
         if (vm.splitting) {
             // A system prompt can carry anything; split mode sends only fragments.
@@ -220,8 +216,8 @@ private fun ChatScreen(vm: WalletUi) = NeedsMint(vm) {
                 val c = vm.promptCount
                 Text(
                     when {
-                        vm.splitting && vm.busy -> "Splitting, sending, stitching… (a few minutes)"
-                        vm.splitting -> "Fragments are counted after the split"
+                        vm.splitting && vm.busy -> "Splitting… (a few minutes)"
+                        vm.splitting -> "Counted after the split"
                         c == null -> "Prompt: –"
                         c.exact && c.cached > 0uL -> "Prompt: ${c.tokens} tokens, ${c.cached} cached: bill ≤ ${c.inputUnits} in"
                         c.exact -> "Prompt: ${c.tokens} tokens"
@@ -229,7 +225,9 @@ private fun ChatScreen(vm: WalletUi) = NeedsMint(vm) {
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
-                Text("Max ${vm.maxOutputFor(vm.model)} out; unused comes back", style = MaterialTheme.typography.bodySmall)
+                WithInfo("You prepay this output cap; unused output comes back as change.") {
+                    Text("Max ${vm.maxOutputFor(vm.model)} out", style = MaterialTheme.typography.bodySmall)
+                }
             }
             Button(
                 enabled = !vm.busy && prompt.isNotBlank() && vm.model.isNotBlank(),
@@ -249,14 +247,16 @@ private fun ChatScreen(vm: WalletUi) = NeedsMint(vm) {
 private fun CompactionHint(vm: WalletUi) {
     val c = vm.promptCount ?: return
     val h = vm.mint?.models?.firstOrNull { it.model == vm.model }?.compaction ?: return
-    val text = when (c.advice) {
+    val (label, text) = when (c.advice) {
         CompactionAdvice.KEEP -> return
         CompactionAdvice.COMPACT_NOW ->
-            "Past this mint's ${tok(h.triggerTokens)} compaction trigger: a summary pays for itself after ${h.breakevenTurns} turns"
+            "Compaction suggested" to "Past this mint's ${tok(h.triggerTokens)} compaction trigger: a summary pays for itself after ${h.breakevenTurns} turns."
         CompactionAdvice.LOG2 ->
-            "Past ${tok(h.log2SwitchTokens ?: 0uL)}: this mint suggests log2 compaction, ${h.summaryBlockTokens}-token summary blocks"
+            "Log2 compaction suggested" to "Past ${tok(h.log2SwitchTokens ?: 0uL)}: this mint suggests log2 compaction, ${h.summaryBlockTokens}-token summary blocks."
     }
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.padding(top = 6.dp))
+    WithInfo(text, Modifier.padding(top = 2.dp)) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+    }
 }
 
 @Composable
@@ -280,7 +280,7 @@ private fun ExchangeCard(ex: Exchange) {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (r.problems.isEmpty()) {
-                    Text("Bill checked against the mint's rules", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    Text("✓ Bill checked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 } else {
                     Text("Billing mismatch, flagged against this mint:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     r.problems.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
@@ -299,7 +299,7 @@ private fun SplitDetails(model: String, s: SplitReply) {
     val sent = s.fragments.count { !it.onPhone }
     val here = s.fragments.size - sent
     Text(
-        "🔒 Split on this phone into ${s.fragments.size} fragments: $sent sent to the mint, $here answered here · " +
+        "🔒 ${s.fragments.size} fragments: $sent to the mint, $here kept · " +
             "plan ${s.planMs / 1000u} s, stitch ${s.stitchMs / 1000u} s",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.primary,
@@ -366,19 +366,18 @@ private fun BuyScreen(vm: WalletUi) = NeedsMint(vm) {
         if (price != null) {
             val p = if (dir == Direction.INPUT) price.inputMsatPerMtok else price.outputMsatPerMtok
             val perSat = if (p > 0uL) 1_000_000_000uL / p else 0uL
-            Text("${sat(p)} sat per million tokens · 1 sat buys $perSat tokens", style = MaterialTheme.typography.bodyMedium)
+            Text("${sat(p)} sat / M tokens · 1 sat = $perSat tokens", style = MaterialTheme.typography.bodyMedium)
         }
-        Text(
-            "Pay with sat ecash from: " + (vm.mint?.acceptedMints?.joinToString(", ") ?: ""),
-            style = MaterialTheme.typography.bodySmall,
-        )
+        WithInfo("Pay with sat ecash from: " + (vm.mint?.acceptedMints?.joinToString(", ") ?: "")) {
+            Text("Pay with sat ecash", style = MaterialTheme.typography.bodySmall)
+        }
         OutlinedTextField(token, { token = it.trim() }, label = { Text("cashuA… / cashuB… token") }, modifier = Modifier.fillMaxWidth(), maxLines = 4)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { clipboardText(ctx)?.let { token = it.trim() } }) { Text("Paste") }
             Button(enabled = !vm.busy && token.isNotBlank(), onClick = { vm.buy(vm.model, dir, token) { token = "" } }) { Text("Buy") }
         }
         HorizontalDivider()
-        Text("Balances at this mint", style = MaterialTheme.typography.titleSmall)
+        Text("Balances", style = MaterialTheme.typography.titleSmall)
         vm.balances.forEach { b -> Text("${b.model}: ${b.input} in · ${b.output} out", fontFamily = FontFamily.Monospace) }
     }
 }
@@ -406,34 +405,32 @@ private fun MintScreen(vm: WalletUi) {
                 m.operator?.let { Text("Operator: $it", style = MaterialTheme.typography.bodySmall) }
                 m.jurisdiction?.let { Text("Jurisdiction: $it", style = MaterialTheme.typography.bodySmall) }
                 Spacer(Modifier.height(4.dp))
-                Text("Models (sat per million tokens)", style = MaterialTheme.typography.titleSmall)
+                InfoTitle("Models", "Prices are sat per million tokens. Tap a model's chip for its tokenizer, cache and compaction terms.")
                 m.models.forEach { p ->
-                    Text(
-                        "${p.model}: in ${sat(p.inputMsatPerMtok)}, out ${sat(p.outputMsatPerMtok)}, max out ${p.maxOutputTokens}",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text("tokenizer: ${p.tokenizer}", style = MaterialTheme.typography.bodySmall)
-                    p.cache?.let { c ->
-                        Text(
-                            "cached input ${pct(c.cachedInputPpm)} of a unit · ${c.ttlSecs} s TTL · ${c.blockTokens}-token blocks · min ${c.minPrefixTokens}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                    val terms = buildList {
+                        add("Tokenizer: ${p.tokenizer}")
+                        p.cache?.let { c ->
+                            add("Cached input ${pct(c.cachedInputPpm)} of a unit · ${c.ttlSecs} s TTL · ${c.blockTokens}-token blocks · min ${c.minPrefixTokens}")
+                        }
+                        p.compaction?.let { h ->
+                            val log2 = h.log2SwitchTokens?.let { s ->
+                                val extra = h.log2PremiumPpm?.let { " (+${pctRound(it)} cost)" } ?: ""
+                                " · log2 past ${tok(s)}, ${h.summaryBlockTokens}-token blocks$extra"
+                            } ?: ""
+                            add("Compact at ${tok(h.triggerTokens)} tokens, pays off after ${h.breakevenTurns} turns$log2")
+                        }
                     }
-                    p.compaction?.let { h ->
-                        val log2 = h.log2SwitchTokens?.let { s ->
-                            val extra = h.log2PremiumPpm?.let { " (+${pctRound(it)} cost)" } ?: ""
-                            " · log2 past ${tok(s)}, ${h.summaryBlockTokens}-token blocks$extra"
-                        } ?: ""
+                    WithInfo(terms.joinToString("\n")) {
                         Text(
-                            "compact at ${tok(h.triggerTokens)} tokens, pays off after ${h.breakevenTurns} turns$log2",
-                            style = MaterialTheme.typography.bodySmall,
+                            "${p.model}: in ${sat(p.inputMsatPerMtok)}, out ${sat(p.outputMsatPerMtok)}, max ${p.maxOutputTokens}",
+                            style = MaterialTheme.typography.bodyMedium,
                         )
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                Text("Billing checks", style = MaterialTheme.typography.titleSmall)
+                InfoTitle("Billing checks", "The wallet re-computes every bill from the mint's published rules and flags any that don't match.")
                 if (vm.flags.isEmpty()) {
-                    Text("Every bill from this mint matched its published rules", style = MaterialTheme.typography.bodySmall)
+                    Text("✓ All bills matched", style = MaterialTheme.typography.bodySmall)
                 } else {
                     Text(
                         "${vm.flags.size} bill${if (vm.flags.size == 1) "" else "s"} broke this mint's rules:",
@@ -450,12 +447,11 @@ private fun MintScreen(vm: WalletUi) {
             }
         }
         HorizontalDivider()
-        Text("Move units between wallets", style = MaterialTheme.typography.titleSmall)
-        Text(
+        InfoTitle(
+            "Move units",
             "Units live only on this phone. To keep them through an uninstall, send them out as a token and receive it elsewhere.",
-            style = MaterialTheme.typography.bodySmall,
         )
-        OutlinedTextField(receive, { receive = it.trim() }, label = { Text("Receive: paste a unit token") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
+        OutlinedTextField(receive, { receive = it.trim() }, label = { Text("Paste a unit token") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { clipboardText(ctx)?.let { receive = it.trim() } }) { Text("Paste") }
             Button(enabled = !vm.busy && receive.isNotBlank(), onClick = { vm.receiveUnits(receive) { receive = "" } }) { Text("Receive") }
@@ -493,28 +489,26 @@ private fun SetupScreen(vm: WalletUi, initialStep: Int) {
         Text("Deduce", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         if (step == 0) {
             Text("Keep more of your questions on this phone?", style = MaterialTheme.typography.headlineSmall)
-            Text(
-                "With local inference, a small model on this phone splits each question into harmless fragments and takes out " +
+            WithInfo(
+                "A small model on this phone splits each question into harmless fragments and takes out " +
                     "names, places and numbers before anything is paid for or sent. Each fragment goes to the mint as a separate, " +
-                    "unrelated request. The model then puts the answers back together here.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Text(
-                "Without it, each prompt goes to the mint whole, as it does today. Either way the mint never learns who you are.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
+                    "unrelated request. The model then puts the answers back together here. " +
+                    "Without it, each prompt goes to the mint whole. Either way the mint never learns who you are.",
+            ) { Text("Split and scrub questions before they leave.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f, fill = false)) }
             Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("${m.name} · ${gb(m.bytes)} download", style = MaterialTheme.typography.titleSmall)
-                    Text("Not part of the app: it is downloaded only if you choose this, and you can remove it later in the Privacy tab.", style = MaterialTheme.typography.bodySmall)
-                    Text("Each private question takes a few minutes on the phone and costs a few more units (one request per fragment).", style = MaterialTheme.typography.bodySmall)
-                }
+                WithInfo(
+                    "Downloaded only if you choose this; remove it any time in the Privacy tab. Each private question takes a few " +
+                        "minutes on the phone and costs a few more units (one request per fragment).",
+                    Modifier.padding(12.dp),
+                ) { Text("${m.name} · ${gb(m.bytes)} download", style = MaterialTheme.typography.titleSmall) }
             }
             Button(onClick = { step = 1 }, modifier = Modifier.fillMaxWidth()) { Text("Set up local inference") }
             OutlinedButton(onClick = { vm.finishSetup(false, wifi) }, modifier = Modifier.fillMaxWidth()) { Text("Not now") }
         } else {
             Text("Download ${m.name}?", style = MaterialTheme.typography.headlineSmall)
-            Text("${gb(m.bytes)} from Hugging Face (ggml-org/gemma-3-4b-it-GGUF), checked against its SHA-256 before use.", style = MaterialTheme.typography.bodyMedium)
+            WithInfo("From Hugging Face (ggml-org/gemma-3-4b-it-GGUF), checked against its SHA-256 before use. The download keeps going if you leave the app; until it finishes, chats go straight to the mint.") {
+                Text("${gb(m.bytes)} from Hugging Face", style = MaterialTheme.typography.bodyMedium)
+            }
             val free = vm.freeBytes
             val enough = free >= m.bytes + 300_000_000L
             Text(
@@ -524,12 +518,8 @@ private fun SetupScreen(vm: WalletUi, initialStep: Int) {
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = wifi, onCheckedChange = { wifi = it })
-                Column {
-                    Text("Only download on Wi-Fi", style = MaterialTheme.typography.bodyLarge)
-                    Text("It pauses off Wi-Fi and picks up where it stopped.", style = MaterialTheme.typography.bodySmall)
-                }
+                InfoTitle("Only download on Wi-Fi", "It pauses off Wi-Fi and picks up where it stopped.", MaterialTheme.typography.bodyLarge)
             }
-            Text("The download keeps going if you leave the app. Until it finishes, chats go straight to the mint.", style = MaterialTheme.typography.bodySmall)
             Button(enabled = enough, onClick = { vm.finishSetup(true, wifi) }, modifier = Modifier.fillMaxWidth()) { Text("Download ${gb(m.bytes)}") }
             OutlinedButton(onClick = { step = 0 }, modifier = Modifier.fillMaxWidth()) { Text("Back") }
         }
@@ -541,11 +531,13 @@ private fun PrivacyScreen(vm: WalletUi) {
     val m = vm.localModel
     var wifi by rememberSaveable { mutableStateOf(vm.wifiOnly) }
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Local inference", style = MaterialTheme.typography.titleMedium)
-        Text(
+        InfoTitle(
+            "Local inference",
             "A model on this phone splits each question into fragments and swaps names and specifics for placeholders. " +
-                "Only the fragments are paid for and sent; the answer is put together here.",
-            style = MaterialTheme.typography.bodySmall,
+                "Only the fragments are paid for and sent; the answer is put together here. " +
+                "All fragments go to the mint you are connected to, in random order with a random wait between them. " +
+                "Spreading them over several mints comes once the wallet knows more than one.",
+            MaterialTheme.typography.titleMedium,
         )
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -554,8 +546,7 @@ private fun PrivacyScreen(vm: WalletUi) {
                     LocalState.Unsupported -> Text("This build has no on-phone model runtime.", style = MaterialTheme.typography.bodySmall)
                     LocalState.Absent, is LocalState.Failed -> {
                         if (st is LocalState.Failed) Text(st.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        Text("Not downloaded. Chats go straight to the mint.", style = MaterialTheme.typography.bodySmall)
-                        Text("${gb(vm.freeBytes)} free on this phone", style = MaterialTheme.typography.bodySmall)
+                        Text("Not downloaded · ${gb(vm.freeBytes)} free", style = MaterialTheme.typography.bodySmall)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = wifi, onCheckedChange = { wifi = it })
                             Text("Only download on Wi-Fi", style = MaterialTheme.typography.bodyMedium)
@@ -575,10 +566,10 @@ private fun PrivacyScreen(vm: WalletUi) {
                         Text("Checking the download against its SHA-256…", style = MaterialTheme.typography.bodySmall)
                     }
                     LocalState.Ready, LocalState.Loading -> {
-                        Text(if (st == LocalState.Loading) "Loading into memory…" else "On this phone and checked.", style = MaterialTheme.typography.bodySmall)
-                        SettingRow("Split questions on this phone", "Off sends each prompt to the mint whole", vm.splitOn) { vm.setSplit(it) }
+                        Text(if (st == LocalState.Loading) "Loading into memory…" else "✓ Ready", style = MaterialTheme.typography.bodySmall)
+                        SettingRow("Split questions", "Off sends each prompt to the mint whole.", vm.splitOn) { vm.setSplit(it) }
                         SettingRow(
-                            "Send specific fragments to the mint",
+                            "Send specific fragments",
                             "Fragments that still carry something real after scrubbing. Off answers them on the phone instead.",
                             vm.trustSpecific,
                         ) { vm.setTrust(it) }
@@ -587,24 +578,21 @@ private fun PrivacyScreen(vm: WalletUi) {
                 }
             }
         }
-        Text(
-            "All fragments go to the mint you are connected to, in random order with a random wait between them. " +
-                "Spreading them over several mints comes once the wallet knows more than one.",
-            style = MaterialTheme.typography.bodySmall,
-        )
     }
 }
 
 @Composable
-private fun SettingRow(title: String, detail: String, on: Boolean, set: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(detail, style = MaterialTheme.typography.bodySmall)
-        }
-        Spacer(Modifier.width(8.dp))
+private fun SettingRow(
+    title: String,
+    detail: String,
+    on: Boolean,
+    style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyLarge,
+    set: (Boolean) -> Unit,
+) {
+    InfoTitle(title, detail, style, trailing = {
+        Spacer(Modifier.weight(1f))
         Switch(checked = on, onCheckedChange = set)
-    }
+    })
 }
 
 /** Mints nearby phones announce on this network (another phone's Share tab). */
@@ -638,16 +626,17 @@ private fun msatPerMtok(satText: String): Long? = satText.toDoubleOrNull()?.take
 private fun ShareScreen(vm: WalletUi) {
     val ctx = LocalContext.current
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Share this phone's model", style = MaterialTheme.typography.titleMedium)
-        Text(
+        InfoTitle(
+            "Share this phone's model",
             "Run a mint on this phone. Phones on the same Wi-Fi, or on this phone's hotspot, buy units from it and ask " +
-                "${vm.localModel.name} here. Nothing needs the internet: the model, the mint and the payments all stay between the phones.",
-            style = MaterialTheme.typography.bodySmall,
+                "${vm.localModel.name} here. Nothing needs the internet: the model, the mint and the payments all stay between the phones. " +
+                "It keeps running with the screen off, with a notification, until you stop it. Questions run one at a time.",
+            MaterialTheme.typography.titleMedium,
         )
         if (vm.local != LocalState.Ready && vm.local != LocalState.Loading) {
             Card(Modifier.fillMaxWidth()) {
                 Text(
-                    "Download ${vm.localModel.name} in the Privacy tab first (${gb(vm.localModel.bytes)}). The mint serves that model.",
+                    "Download ${vm.localModel.name} in the Privacy tab first.",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(12.dp),
                 )
@@ -668,22 +657,22 @@ private fun MintSetup(vm: WalletUi) {
     var accepted by rememberSaveable { mutableStateOf(d.acceptedMints.ifEmpty { vm.mint?.acceptedMints ?: emptyList() }.joinToString("\n")) }
     var cap by rememberSaveable { mutableStateOf(d.maxUnverifiedSat.toString()) }
     OutlinedTextField(name, { name = it }, label = { Text("Name nearby phones see") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    InfoTitle("Prices", "Sat per million tokens. Your own wallet and anyone you give a voucher pay nothing.")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(inSat, { inSat = it }, label = { Text("Input, sat / M") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
         OutlinedTextField(outSat, { outSat = it }, label = { Text("Output, sat / M") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
     }
-    Text("Price per million tokens. Your own wallet and anyone you give a voucher pay nothing.", style = MaterialTheme.typography.bodySmall)
+    InfoTitle(
+        "Payments",
+        "With no internet, this phone cannot ask those mints whether ecash was already spent. It still takes ecash they signed " +
+            "(checked with their keys, saved while online), up to the unchecked limit, and redeems it once it is back online. " +
+            "If someone spent it twice, that is your loss.",
+    )
     OutlinedTextField(accepted, { accepted = it }, label = { Text("Accept sat ecash from (one mint per line)") }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4)
     OutlinedTextField(cap, { cap = it.filter(Char::isDigit) }, label = { Text("Unchecked ecash limit, sat") }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-    Text(
-        "With no internet, this phone cannot ask those mints whether ecash was already spent. It still takes ecash they signed " +
-            "(checked with their keys, saved while online), up to this limit, and redeems it once it is back online. " +
-            "If someone spent it twice, that is your loss.",
-        style = MaterialTheme.typography.bodySmall,
-    )
     val inP = msatPerMtok(inSat)
     val outP = msatPerMtok(outSat)
     Button(
@@ -701,7 +690,6 @@ private fun MintSetup(vm: WalletUi) {
         },
         modifier = Modifier.fillMaxWidth(),
     ) { Text("Start the mint") }
-    Text("Keeps running with the screen off, with a notification, until you stop it. Each question runs ${vm.localModel.name} here, one at a time.", style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
@@ -713,14 +701,13 @@ private fun MintRunning(vm: WalletUi, st: PhoneMintStatus, ctx: Context) {
             Text("📡 ${vm.mintSettings.name}", style = MaterialTheme.typography.titleMedium)
             Text("Serving ${vm.localModel.name} as gemma3-4b", style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(4.dp))
-            Text("Nearby phones connect to", style = MaterialTheme.typography.titleSmall)
+            InfoTitle("Nearby phones connect to", "Deduce wallets on the same network also list it under Mint → Nearby.")
             if (vm.lanAddresses.isEmpty()) {
                 Text("No Wi-Fi or hotspot right now. Turn on the hotspot or join a Wi-Fi network.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             vm.lanAddresses.forEach { a ->
                 SelectionContainer { Text("http://$a:${st.port}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyLarge) }
             }
-            Text("Deduce wallets on the same network also list it under Mint → Nearby.", style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(4.dp))
             val now = if (st.active > 0uL) " · ${st.active} running now" else ""
             Text("Answered ${st.requests} questions · ${st.inputTokens} tokens in, ${st.outputTokens} out$now", style = MaterialTheme.typography.bodyMedium)
@@ -728,13 +715,12 @@ private fun MintRunning(vm: WalletUi, st: PhoneMintStatus, ctx: Context) {
         }
     }
     if (vm.onOwnMint) {
-        Text("This wallet uses this mint. Ask in the Chat tab.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        Text("✓ This wallet uses this mint", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
     } else {
         OutlinedButton(enabled = !vm.busy, onClick = { vm.useOwnMint() }, modifier = Modifier.fillMaxWidth()) { Text("Use it in this wallet (free units)") }
     }
     HorizontalDivider()
-    Text("Give a friend units", style = MaterialTheme.typography.titleSmall)
-    Text("A voucher is a single-use code good only at this mint. They paste it into Buy, like a token.", style = MaterialTheme.typography.bodySmall)
+    InfoTitle("Give a friend units", "A voucher is a single-use code good only at this mint. They paste it into Buy, like a token.")
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(voucherSat, { voucherSat = it.filter(Char::isDigit) }, label = { Text("Worth, sat") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(140.dp))
@@ -753,7 +739,7 @@ private fun MintRunning(vm: WalletUi, st: PhoneMintStatus, ctx: Context) {
     }
     voucher?.let { SelectionContainer { Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) } }
     HorizontalDivider()
-    Text("Ecash taken offline", style = MaterialTheme.typography.titleSmall)
+    InfoTitle("Ecash taken offline", "Ecash taken while offline is redeemed at its mint once this phone is back online.")
     Text(
         "${st.pendingSat} sat waiting to be redeemed (${st.pendingTokens} tokens) · ${st.settledSat} sat redeemed" +
             if (st.lostSat > 0uL) " · ${st.lostSat} sat already spent elsewhere" else "",
