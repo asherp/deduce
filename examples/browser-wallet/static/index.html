@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>deduce test wallet</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1c1b18; --muted: #6d6a62; --line: #e2dfd6;
+    --accent: #1f6f5c; --accent-ink: #ffffff; --user: #e9f1ee; --bad: #a8321f;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151614; --panel: #1e201d; --ink: #ecebe6; --muted: #9a978d; --line: #30332e;
+      --accent: #58b79f; --accent-ink: #0f1a17; --user: #24302c; --bad: #ef8a76;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; display: grid; gap: 16px; }
+  header h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  header p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 20px; margin: 0; }
+  .facts dt { font-size: 12px; color: var(--muted); }
+  .facts dd { margin: 0; font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+  .balances { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .balance { border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  .balance .n { font: 600 26px/1.1 var(--mono); font-variant-numeric: tabular-nums; }
+  .balance .label { font-size: 12px; color: var(--muted); }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  input, textarea, button { font: inherit; color: inherit; }
+  input, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; min-width: 0; }
+  input[type=number] { width: 100%; font-family: var(--mono); }
+  textarea { width: 100%; resize: vertical; min-height: 64px; }
+  button { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 7px; padding: 7px 14px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  button.quiet { background: transparent; color: var(--muted); border: 1px solid var(--line); font-weight: 500; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #chat { display: grid; gap: 10px; margin-bottom: 12px; }
+  #chat:empty::before { content: "No messages yet. Top up both balances, then ask something."; color: var(--muted); font-size: 13px; }
+  .msg { padding: 10px 12px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg.user { background: var(--user); justify-self: end; max-width: 85%; }
+  .msg.assistant { border: 1px solid var(--line); }
+  .receipt { display: block; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); font: 12px/1.5 var(--mono); color: var(--muted); white-space: normal; }
+  .composer { display: grid; gap: 8px; }
+  .composer .row { margin: 0; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .composer label { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .composer label input { width: 90px; }
+  #count { font: 12px/1.5 var(--mono); color: var(--muted); min-height: 1.5em; }
+  #count.bad { color: var(--bad); }
+  #status { font-size: 13px; color: var(--muted); min-height: 1.5em; margin: 0; }
+  #status.bad { color: var(--bad); }
+  details summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+  pre { font: 12px/1.45 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 10px; overflow-x: auto; max-height: 280px; margin: 10px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>deduce test wallet</h1>
+    <p>Tokens are blinded and held in this browser's localStorage. The server only relays to the mint.</p>
+  </header>
+
+  <section>
+    <h2>Mint</h2>
+    <dl class="facts" id="mint"><div><dt>Status</dt><dd>connecting…</dd></div></dl>
+  </section>
+
+  <section>
+    <h2>Balances</h2>
+    <div class="balances">
+      <div class="balance">
+        <div class="label">Input units (prompt tokens)</div>
+        <div class="n" id="bal-in">–</div>
+        <form class="row" data-topup="in">
+          <input type="number" min="1" max="1000000" value="2000" aria-label="Input units to buy">
+          <button>Top up</button>
+        </form>
+      </div>
+      <div class="balance">
+        <div class="label">Output units (generated tokens)</div>
+        <div class="n" id="bal-out">–</div>
+        <form class="row" data-topup="out">
+          <input type="number" min="1" max="1000000" value="2000" aria-label="Output units to buy">
+          <button>Top up</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Chat</h2>
+    <div id="chat"></div>
+    <form class="composer" id="composer">
+      <textarea id="prompt" placeholder="Ask the model something" required></textarea>
+      <div id="count" aria-live="polite"></div>
+      <div class="row">
+        <label>Max output tokens <input type="number" id="max-tokens" min="1" value="256"></label>
+        <span class="row">
+          <button type="button" class="quiet" id="reset">New conversation</button>
+          <button id="send">Pay and send</button>
+        </span>
+      </div>
+    </form>
+    <p id="status" role="status"></p>
+  </section>
+
+  <section>
+    <details id="stored">
+      <summary>Stored tokens</summary>
+      <pre id="stored-json"></pre>
+      <div class="row"><button type="button" class="quiet" id="forget">Delete stored tokens</button></div>
+    </details>
+  </section>
+</main>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>
