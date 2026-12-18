@@ -56,6 +56,21 @@ impl<T: LocalModel + ?Sized> LocalModel for &T {
     }
 }
 
+/// Lets the app share one loaded model between threads.
+impl<T: LocalModel + ?Sized> LocalModel for std::sync::Arc<T> {
+    fn complete(&self, prompt: &str, max_tokens: u32) -> Result<String, String> {
+        (**self).complete(prompt, max_tokens)
+    }
+    fn complete_with_grammar(
+        &self,
+        prompt: &str,
+        max_tokens: u32,
+        grammar: &str,
+    ) -> Result<String, String> {
+        (**self).complete_with_grammar(prompt, max_tokens, grammar)
+    }
+}
+
 /// Shape the planner asks the local model to emit.
 #[derive(Debug, Deserialize)]
 struct RawPlan {
@@ -193,7 +208,7 @@ impl<M: LocalModel> Planner<M> {
 /// Drop a reasoning block such as Qwen3's `<think>...</think>`, which can
 /// itself contain braces. An unclosed block means the model ran out of
 /// tokens while thinking, so nothing after it is usable.
-pub(crate) fn strip_think(s: &str) -> &str {
+pub fn strip_think(s: &str) -> &str {
     match (s.find("<think>"), s.find("</think>")) {
         (_, Some(end)) => &s[end + "</think>".len()..],
         (Some(_), None) => "",

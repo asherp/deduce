@@ -25,9 +25,23 @@ import uniffi.deduce_ffi.MintSummary
 import uniffi.deduce_ffi.ModelBalance
 import uniffi.deduce_ffi.ModelPrice
 import uniffi.deduce_ffi.PromptCount
+import uniffi.deduce_ffi.SentFragment
+import uniffi.deduce_ffi.SplitReply
 
 /** Fixed state matching a devnet session, so the screens render without the Rust core. */
-class FakeWallet(connected: Boolean = true, cheated: Boolean = false, longPrompt: Boolean = false) : WalletUi {
+class FakeWallet(
+    connected: Boolean = true,
+    cheated: Boolean = false,
+    longPrompt: Boolean = false,
+    override val setupDone: Boolean = true,
+    override val local: LocalState = LocalState.Absent,
+    split: Boolean = false,
+) : WalletUi {
+    override val localModel = GEMMA3_4B
+    override val splitOn = split
+    override val wifiOnly = true
+    override val trustSpecific = false
+    override val freeBytes = 41_800_000_000L
     override val mintUrl = if (connected) "http://192.168.1.20:3338" else ""
     override val connected = connected
     override val mint = if (!connected) null else MintSummary(
@@ -70,7 +84,31 @@ class FakeWallet(connected: Boolean = true, cheated: Boolean = false, longPrompt
         problems = listOf("billed 0 tokens as cached, but this wallet sent the first 384 within the cache TTL"),
     )
     override val flags = if (cheated) listOf(BillingFlag("http://192.168.1.20:3338", "gemma3-4b", 1_797_530_000uL, overcharged.problems)) else emptyList()
-    override val history = listOf(
+    private fun fragment(text: String, sens: String, onPhone: Boolean, out: ULong) = SentFragment(
+        text = text, sensitivity = sens, onPhone = onPhone, answer = "…", error = null,
+        reply = if (onPhone) null else ChatReply(
+            content = "…", inputTokens = 22uL, outputTokens = out, inputPaid = 22uL, outputPaid = 512uL, change = 512uL - out, inputChange = 0uL,
+            billedPromptTokens = 22uL, cachedTokens = 0uL, billedInput = 22uL, billedOutput = out, countExact = true, costMsat = 0uL, problems = emptyList(),
+        ),
+    )
+    private val deposit = Exchange(
+        "gemma3-4b",
+        "My landlord Greg Hall kept my \$1,200 deposit after I moved out of 14 Elm St in Boise. Can he do that?",
+        null,
+        null,
+        SplitReply(
+            content = "Probably not, unless he can show damage beyond normal wear and tear. In Idaho a landlord has 21 days after " +
+                "move-out (up to 30 if the lease says so) to return the deposit or send an itemized list of deductions. If Greg Hall " +
+                "sent neither, ask for the \$1,200 in writing; if he still refuses, you can file in small claims court.",
+            fragments = listOf(
+                fragment("How long does a landlord have to return a security deposit after move-out?", "bland", false, 181uL),
+                fragment("What are [PLACE_1]'s rules on security deposits?", "specific", true, 0uL),
+                fragment("In the US, when may a landlord keep part of a tenant's security deposit?", "bland", false, 150uL),
+            ),
+            planMs = 125_600uL, stitchMs = 72_100uL, billedInput = 44uL, billedOutput = 331uL, costMsat = 103uL, problems = emptyList(),
+        ),
+    )
+    override val history = if (split) listOf(deposit) else listOf(
         Exchange("gemma3-4b", "What does a Cashu mint do?", if (cheated) overcharged else honest, null),
         Exchange(
             "gemma3-4b",
@@ -96,6 +134,12 @@ class FakeWallet(connected: Boolean = true, cheated: Boolean = false, longPrompt
     override fun ask(system: String, prompt: String, maxTokens: UInt?, done: () -> Unit) {}
     override fun sendUnits(model: String, direction: Direction, amount: ULong, done: (String) -> Unit) {}
     override fun receiveUnits(token: String, done: () -> Unit) {}
+    override fun finishSetup(useLocal: Boolean, wifiOnly: Boolean) {}
+    override fun downloadModel(wifiOnly: Boolean) {}
+    override fun cancelDownload() {}
+    override fun removeModel() {}
+    override fun setSplit(on: Boolean) {}
+    override fun setTrust(on: Boolean) {}
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -104,9 +148,9 @@ class FakeWallet(connected: Boolean = true, cheated: Boolean = false, longPrompt
 class ScreenshotTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun shot(name: String, wallet: WalletUi, tab: Int, dark: Boolean = false) {
+    private fun shot(name: String, wallet: WalletUi, tab: Int, dark: Boolean = false, setupStep: Int = 0) {
         compose.setContent {
-            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) { App(wallet, initialTab = tab) }
+            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) { App(wallet, initialTab = tab, setupStep = setupStep) }
         }
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/$name.png")
     }
@@ -119,4 +163,11 @@ class ScreenshotTest {
     @Test fun mismatchChat() = shot("6-mismatch-chat", FakeWallet(cheated = true), 0)
     @Test fun mismatchMint() = shot("7-mismatch-mint", FakeWallet(cheated = true), 2)
     @Test fun compactionChat() = shot("8-compaction-chat", FakeWallet(longPrompt = true), 0)
+    @Test fun setupAsk() = shot("9-setup-ask", FakeWallet(connected = false, setupDone = false), 0)
+    @Test fun setupConfirm() = shot("10-setup-confirm", FakeWallet(connected = false, setupDone = false), 0, setupStep = 1)
+    @Test fun privacyDownloading() =
+        shot("11-privacy-downloading", FakeWallet(local = LocalState.Downloading(1_130_000_000L, GEMMA3_4B.bytes, "Waiting for Wi-Fi")), 3)
+    @Test fun privacyReady() = shot("12-privacy-ready", FakeWallet(local = LocalState.Ready, split = true), 3)
+    @Test fun splitChat() = shot("13-split-chat", FakeWallet(local = LocalState.Ready, split = true), 0)
+    @Test fun splitChatDark() = shot("14-split-chat-dark", FakeWallet(local = LocalState.Ready, split = true), 0, dark = true)
 }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,6 +47,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -68,6 +70,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import uniffi.deduce_ffi.CompactionAdvice
 import uniffi.deduce_ffi.Direction
 import uniffi.deduce_ffi.ModelPrice
+import uniffi.deduce_ffi.SplitReply
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,11 +84,15 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Tab(val label: String, val glyph: String) { Chat("Chat", "💬"), Buy("Buy", "＋"), Mint("Mint", "⚙") }
+private enum class Tab(val label: String, val glyph: String) { Chat("Chat", "💬"), Buy("Buy", "＋"), Mint("Mint", "⚙"), Privacy("Privacy", "🔒") }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun App(vm: WalletUi = viewModel<WalletViewModel>(), initialTab: Int? = null) {
+fun App(vm: WalletUi = viewModel<WalletViewModel>(), initialTab: Int? = null, setupStep: Int = 0) {
+    if (!vm.setupDone) {
+        Scaffold { pad -> Column(Modifier.padding(pad).fillMaxSize()) { SetupScreen(vm, setupStep) } }
+        return
+    }
     var tab by rememberSaveable { mutableStateOf(initialTab?.let { Tab.entries[it] } ?: if (vm.mintUrl.isBlank()) Tab.Mint else Tab.Chat) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(vm.notice) {
@@ -121,6 +128,7 @@ fun App(vm: WalletUi = viewModel<WalletViewModel>(), initialTab: Int? = null) {
                 Tab.Chat -> ChatScreen(vm)
                 Tab.Buy -> BuyScreen(vm)
                 Tab.Mint -> MintScreen(vm)
+                Tab.Privacy -> PrivacyScreen(vm)
             }
         }
     }
@@ -175,7 +183,21 @@ private fun ChatScreen(vm: WalletUi) = NeedsMint(vm) {
     Column(Modifier.padding(horizontal = 16.dp)) {
         ModelPicker(vm)
         Spacer(Modifier.height(8.dp))
-        if (showSystem) {
+        if (vm.local == LocalState.Ready || vm.local == LocalState.Loading) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Split on this phone", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (vm.splitOn) "${vm.localModel.name} splits and scrubs each question; the mint gets fragments" else "Off: the whole prompt goes to the mint",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Switch(checked = vm.splitOn, onCheckedChange = { vm.setSplit(it) })
+            }
+        }
+        if (vm.splitting) {
+            // A system prompt can carry anything; split mode sends only fragments.
+        } else if (showSystem) {
             OutlinedTextField(system, { system = it }, label = { Text("System prompt (optional)") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
         } else {
             TextButton(onClick = { showSystem = true }) { Text("Add system prompt") }
@@ -185,7 +207,7 @@ private fun ChatScreen(vm: WalletUi) = NeedsMint(vm) {
             OutlinedTextField(
                 cap,
                 { cap = it.filter(Char::isDigit) },
-                label = { Text("Output cap") },
+                label = { Text(if (vm.splitting) "Cap / fragment" else "Output cap") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.width(130.dp),
@@ -195,6 +217,8 @@ private fun ChatScreen(vm: WalletUi) = NeedsMint(vm) {
                 val c = vm.promptCount
                 Text(
                     when {
+                        vm.splitting && vm.busy -> "Splitting, sending, stitching… (a few minutes)"
+                        vm.splitting -> "Fragments are counted after the split"
                         c == null -> "Prompt: –"
                         c.exact && c.cached > 0uL -> "Prompt: ${c.tokens} tokens, ${c.cached} cached: bill ≤ ${c.inputUnits} in"
                         c.exact -> "Prompt: ${c.tokens} tokens"
@@ -206,7 +230,7 @@ private fun ChatScreen(vm: WalletUi) = NeedsMint(vm) {
             }
             Button(
                 enabled = !vm.busy && prompt.isNotBlank() && vm.model.isNotBlank(),
-                onClick = { vm.ask(system, prompt, cap.toUIntOrNull()) { prompt = "" } },
+                onClick = { vm.ask(if (vm.splitting) "" else system, prompt, cap.toUIntOrNull()) { prompt = "" } },
             ) { Text("Send") }
         }
         CompactionHint(vm)
@@ -239,7 +263,10 @@ private fun ExchangeCard(ex: Exchange) {
             Text(ex.prompt, style = MaterialTheme.typography.labelLarge)
             Spacer(Modifier.height(6.dp))
             val r = ex.reply
-            if (r != null) {
+            val split = ex.split
+            if (split != null) {
+                SplitDetails(ex.model, split)
+            } else if (r != null) {
                 SelectionContainer { Text(r.content) }
                 Spacer(Modifier.height(6.dp))
                 val estimate = if (r.countExact) "" else " · prompt count was an estimate"
@@ -259,6 +286,34 @@ private fun ExchangeCard(ex: Exchange) {
                 Text(ex.error ?: "failed", color = MaterialTheme.colorScheme.error)
             }
         }
+    }
+}
+
+@Composable
+private fun SplitDetails(model: String, s: SplitReply) {
+    SelectionContainer { Text(s.content) }
+    Spacer(Modifier.height(6.dp))
+    val sent = s.fragments.count { !it.onPhone }
+    val here = s.fragments.size - sent
+    Text(
+        "🔒 Split on this phone into ${s.fragments.size} fragments: $sent sent to the mint, $here answered here · " +
+            "plan ${s.planMs / 1000u} s, stitch ${s.stitchMs / 1000u} s",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.primary,
+    )
+    if (sent > 0) {
+        Text("$model · billed ${s.billedInput} in + ${s.billedOutput} out · ${s.costMsat} msat", style = MaterialTheme.typography.bodySmall)
+    }
+    Spacer(Modifier.height(4.dp))
+    Text("What left the phone", style = MaterialTheme.typography.labelMedium)
+    s.fragments.forEach { f ->
+        val where = if (f.onPhone) "📱 kept" else "→ mint"
+        val err = f.error?.let { " (failed: $it)" } ?: ""
+        Text("$where · ${f.text}$err", style = MaterialTheme.typography.bodySmall, color = if (f.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (s.problems.isNotEmpty()) {
+        Text("Billing mismatch, flagged against this mint:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        s.problems.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
     }
 }
 
@@ -421,5 +476,129 @@ private fun MintScreen(vm: WalletUi) {
             }) { Text("Send out") }
         }
         sent?.let { SelectionContainer { Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) } }
+    }
+}
+
+/** First run: offer local inference before anything else. Step 1 confirms the download. */
+@Composable
+private fun SetupScreen(vm: WalletUi, initialStep: Int) {
+    var step by rememberSaveable { mutableStateOf(initialStep) }
+    var wifi by rememberSaveable { mutableStateOf(vm.wifiOnly) }
+    val m = vm.localModel
+    Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("Deduce", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        if (step == 0) {
+            Text("Keep more of your questions on this phone?", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "With local inference, a small model on this phone splits each question into harmless fragments and takes out " +
+                    "names, places and numbers before anything is paid for or sent. Each fragment goes to the mint as a separate, " +
+                    "unrelated request. The model then puts the answers back together here.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                "Without it, each prompt goes to the mint whole, as it does today. Either way the mint never learns who you are.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("${m.name} · ${gb(m.bytes)} download", style = MaterialTheme.typography.titleSmall)
+                    Text("Not part of the app: it is downloaded only if you choose this, and you can remove it later in the Privacy tab.", style = MaterialTheme.typography.bodySmall)
+                    Text("Each private question takes a few minutes on the phone and costs a few more units (one request per fragment).", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Button(onClick = { step = 1 }, modifier = Modifier.fillMaxWidth()) { Text("Set up local inference") }
+            OutlinedButton(onClick = { vm.finishSetup(false, wifi) }, modifier = Modifier.fillMaxWidth()) { Text("Not now") }
+        } else {
+            Text("Download ${m.name}?", style = MaterialTheme.typography.headlineSmall)
+            Text("${gb(m.bytes)} from Hugging Face (ggml-org/gemma-3-4b-it-GGUF), checked against its SHA-256 before use.", style = MaterialTheme.typography.bodyMedium)
+            val free = vm.freeBytes
+            val enough = free >= m.bytes + 300_000_000L
+            Text(
+                "This phone has ${gb(free)} free" + if (enough) "." else "; free up some space first.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (enough) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = wifi, onCheckedChange = { wifi = it })
+                Column {
+                    Text("Only download on Wi-Fi", style = MaterialTheme.typography.bodyLarge)
+                    Text("It pauses off Wi-Fi and picks up where it stopped.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Text("The download keeps going if you leave the app. Until it finishes, chats go straight to the mint.", style = MaterialTheme.typography.bodySmall)
+            Button(enabled = enough, onClick = { vm.finishSetup(true, wifi) }, modifier = Modifier.fillMaxWidth()) { Text("Download ${gb(m.bytes)}") }
+            OutlinedButton(onClick = { step = 0 }, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+        }
+    }
+}
+
+@Composable
+private fun PrivacyScreen(vm: WalletUi) {
+    val m = vm.localModel
+    var wifi by rememberSaveable { mutableStateOf(vm.wifiOnly) }
+    Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Local inference", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "A model on this phone splits each question into fragments and swaps names and specifics for placeholders. " +
+                "Only the fragments are paid for and sent; the answer is put together here.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${m.name} · ${gb(m.bytes)}", style = MaterialTheme.typography.titleSmall)
+                when (val st = vm.local) {
+                    LocalState.Unsupported -> Text("This build has no on-phone model runtime.", style = MaterialTheme.typography.bodySmall)
+                    LocalState.Absent, is LocalState.Failed -> {
+                        if (st is LocalState.Failed) Text(st.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        Text("Not downloaded. Chats go straight to the mint.", style = MaterialTheme.typography.bodySmall)
+                        Text("${gb(vm.freeBytes)} free on this phone", style = MaterialTheme.typography.bodySmall)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = wifi, onCheckedChange = { wifi = it })
+                            Text("Only download on Wi-Fi", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Button(enabled = !vm.busy, onClick = { vm.downloadModel(wifi) }) {
+                            Text(if (st is LocalState.Failed) "Try again (${gb(m.bytes)})" else "Download (${gb(m.bytes)})")
+                        }
+                    }
+                    is LocalState.Downloading -> {
+                        LinearProgressIndicator(progress = { if (st.total > 0) st.done.toFloat() / st.total else 0f }, modifier = Modifier.fillMaxWidth())
+                        Text("${gb(st.done)} of ${gb(st.total)}" + (st.waiting?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodySmall)
+                        Text(if (vm.wifiOnly) "Wi-Fi only" else "Any network", style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = { vm.cancelDownload() }) { Text("Cancel download") }
+                    }
+                    LocalState.Verifying -> {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text("Checking the download against its SHA-256…", style = MaterialTheme.typography.bodySmall)
+                    }
+                    LocalState.Ready, LocalState.Loading -> {
+                        Text(if (st == LocalState.Loading) "Loading into memory…" else "On this phone and checked.", style = MaterialTheme.typography.bodySmall)
+                        SettingRow("Split questions on this phone", "Off sends each prompt to the mint whole", vm.splitOn) { vm.setSplit(it) }
+                        SettingRow(
+                            "Send specific fragments to the mint",
+                            "Fragments that still carry something real after scrubbing. Off answers them on the phone instead.",
+                            vm.trustSpecific,
+                        ) { vm.setTrust(it) }
+                        OutlinedButton(enabled = !vm.busy, onClick = { vm.removeModel() }) { Text("Remove model (frees ${gb(m.bytes)})") }
+                    }
+                }
+            }
+        }
+        Text(
+            "All fragments go to the mint you are connected to, in random order with a random wait between them. " +
+                "Spreading them over several mints comes once the wallet knows more than one.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+private fun SettingRow(title: String, detail: String, on: Boolean, set: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(detail, style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(checked = on, onCheckedChange = set)
     }
 }

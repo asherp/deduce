@@ -8,9 +8,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.deduce_ffi.BillingFlag
 import uniffi.deduce_ffi.ChatReply
 import uniffi.deduce_ffi.DeduceException
@@ -19,10 +21,13 @@ import uniffi.deduce_ffi.Direction
 import uniffi.deduce_ffi.MintSummary
 import uniffi.deduce_ffi.ModelBalance
 import uniffi.deduce_ffi.PromptCount
+import uniffi.deduce_ffi.LocalEngine
+import uniffi.deduce_ffi.SplitReply
 import uniffi.deduce_ffi.defaultMaxTokens
+import uniffi.deduce_ffi.localInferenceAvailable
 
-/** One prompt and its answer, as shown in the chat list. */
-data class Exchange(val model: String, val prompt: String, val reply: ChatReply?, val error: String?)
+/** One prompt and its answer, as shown in the chat list. [split] is set when it was split on the phone. */
+data class Exchange(val model: String, val prompt: String, val reply: ChatReply?, val error: String?, val split: SplitReply? = null)
 
 class WalletViewModel(app: Application) : AndroidViewModel(app), WalletUi {
     private val prefs = app.getSharedPreferences("deduce", Context.MODE_PRIVATE)
@@ -52,8 +57,104 @@ class WalletViewModel(app: Application) : AndroidViewModel(app), WalletUi {
 
     private var countJob: Job? = null
 
+    private val downloads = ModelDownloads(app, prefs, GEMMA3_4B)
+    private val canRunLocal = localInferenceAvailable()
+    override val localModel = GEMMA3_4B
+    override var local by mutableStateOf(if (canRunLocal) downloads.state() else LocalState.Unsupported)
+        private set
+    override var setupDone by mutableStateOf(prefs.getBoolean("setup_done", false) || !canRunLocal)
+        private set
+    override var splitOn by mutableStateOf(prefs.getBoolean("split_on", false))
+        private set
+    override var wifiOnly by mutableStateOf(prefs.getBoolean("wifi_only", true))
+        private set
+    override var trustSpecific by mutableStateOf(prefs.getBoolean("trust_specific", false))
+        private set
+    override val freeBytes: Long get() = downloads.freeBytes()
+    private var engine: LocalEngine? = null
+    private var watchJob: Job? = null
+
     init {
         if (mintUrl.isNotBlank()) connect(mintUrl)
+        if (local is LocalState.Downloading || local is LocalState.Verifying) watchDownload()
+    }
+
+    override fun finishSetup(useLocal: Boolean, wifiOnly: Boolean) {
+        prefs.edit().putBoolean("setup_done", true).apply()
+        setupDone = true
+        if (useLocal) {
+            setSplit(true)
+            downloadModel(wifiOnly)
+        }
+    }
+
+    override fun downloadModel(wifiOnly: Boolean) {
+        this.wifiOnly = wifiOnly
+        prefs.edit().putBoolean("wifi_only", wifiOnly).apply()
+        val err = downloads.start(wifiOnly)
+        if (err != null) {
+            local = LocalState.Failed(err)
+            notice = err
+        } else {
+            local = downloads.state()
+            watchDownload()
+        }
+    }
+
+    /** Follow the download until it is done, then check and install it. */
+    private fun watchDownload() {
+        watchJob?.cancel()
+        watchJob = viewModelScope.launch {
+            while (true) {
+                val st = downloads.state()
+                if (st == LocalState.Verifying) {
+                    local = st
+                    local = withContext(Dispatchers.IO) { downloads.verify() }
+                    if (local == LocalState.Ready) notice = "${localModel.name} is ready: questions are split on this phone"
+                    break
+                }
+                local = st
+                if (st !is LocalState.Downloading) break
+                delay(1000)
+            }
+        }
+    }
+
+    override fun cancelDownload() {
+        watchJob?.cancel()
+        downloads.cancel()
+        local = LocalState.Absent
+    }
+
+    override fun removeModel() {
+        watchJob?.cancel()
+        engine?.close()
+        engine = null
+        downloads.remove()
+        local = LocalState.Absent
+        setSplit(false)
+        notice = "Removed ${localModel.name}; chats go straight to the mint"
+    }
+
+    override fun setSplit(on: Boolean) {
+        splitOn = on
+        prefs.edit().putBoolean("split_on", on).apply()
+    }
+
+    override fun setTrust(on: Boolean) {
+        trustSpecific = on
+        prefs.edit().putBoolean("trust_specific", on).apply()
+    }
+
+    private suspend fun loadEngine(): LocalEngine {
+        engine?.let { return it }
+        val path = downloads.file?.absolutePath ?: throw IllegalStateException("No model file")
+        local = LocalState.Loading
+        try {
+            return LocalEngine.load(path, localModel.nCtx).also { engine = it }
+        } finally {
+            local = downloads.state()
+        }
     }
 
     override fun maxOutputFor(m: String): UInt = mint?.models?.firstOrNull { it.model == m }?.maxOutputTokens ?: defaultMaxTokens()
@@ -132,6 +233,7 @@ class WalletViewModel(app: Application) : AndroidViewModel(app), WalletUi {
     override fun ask(system: String, prompt: String, maxTokens: UInt?, done: () -> Unit) {
         val w = wallet ?: return
         val m = model
+        if (splitting) return askSplit(w, m, prompt, maxTokens, done)
         run {
             try {
                 val r = w.ask(m, system.ifBlank { null }, prompt, maxTokens)
@@ -146,6 +248,23 @@ class WalletViewModel(app: Application) : AndroidViewModel(app), WalletUi {
             }
             balances = w.balances()
         }
+    }
+
+    /** Split on the phone, send the fragments, stitch on the phone. */
+    private fun askSplit(w: DeduceWallet, m: String, prompt: String, maxTokens: UInt?, done: () -> Unit) = run {
+        try {
+            val e = loadEngine()
+            val r = w.askSplit(e, m, prompt, maxTokens, trustSpecific)
+            history.add(0, Exchange(m, prompt, null, null, r))
+            if (r.problems.isNotEmpty()) {
+                flags = w.billingFlags(false)
+                notice = "Billing mismatch: flagged against this mint"
+            }
+            done()
+        } catch (e: DeduceException) {
+            history.add(0, Exchange(m, prompt, null, e.message))
+        }
+        balances = w.balances()
     }
 
     override fun sendUnits(model: String, direction: Direction, amount: ULong, done: (String) -> Unit) = run {
@@ -166,5 +285,6 @@ class WalletViewModel(app: Application) : AndroidViewModel(app), WalletUi {
 
     override fun onCleared() {
         wallet?.close()
+        engine?.close()
     }
 }

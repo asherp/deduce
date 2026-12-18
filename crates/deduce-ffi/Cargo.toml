@@ -16,10 +16,14 @@ required-features = ["bindgen"]
 
 [features]
 bindgen = ["uniffi/cli"]
+# The model on the phone (llama.cpp, built with the NDK). The Android build
+# turns it on (scripts/build-android-rust.sh).
+local = ["deduce-core/llama"]
 
 [dependencies]
 deduce-client = { path = "../deduce-client" }
 deduce-billing.workspace = true
+deduce-core.workspace = true
 uniffi = { version = "0.33", features = ["tokio"] }
 tokio.workspace = true
 thiserror.workspace = true

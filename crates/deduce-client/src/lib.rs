@@ -18,6 +18,7 @@
 //! store keys proofs by mint and unit, so balances at other mints stay.
 
 pub mod ledger;
+pub mod split;
 
 /// Prompt counting, shared with the mint.
 pub use deduce_billing::prompt;
@@ -43,6 +44,8 @@ pub use deduce_protocol;
 pub use deduce_wallet::DEFAULT_MAX_TOKENS;
 pub use ledger::BillingFlag;
 pub use prompt::PromptCounter;
+pub use split::{SentFragment, SplitOptions, SplitReply};
+pub use deduce_core;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -62,6 +65,9 @@ pub enum ClientError {
     NoOffer(String),
     #[error("{0}")]
     Invalid(String),
+    /// The model on the phone failed (load, plan, answer or stitch).
+    #[error("{0}")]
+    Local(String),
 }
 
 pub type Result<T, E = ClientError> = std::result::Result<T, E>;

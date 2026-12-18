@@ -24,6 +24,22 @@ interface WalletUi {
     /** Bills from the current mint that broke its published rule. */
     val flags: List<BillingFlag>
 
+    /** False until the user has answered the first-run question about local inference. */
+    val setupDone: Boolean
+    /** The model local inference downloads. */
+    val localModel: LocalModelSpec
+    val local: LocalState
+    /** Split questions on the phone (when the model is ready). */
+    val splitOn: Boolean
+    /** Download only over Wi-Fi. */
+    val wifiOnly: Boolean
+    /** Send fragments the planner marks specific to the mint. */
+    val trustSpecific: Boolean
+    /** Bytes free where the model goes. */
+    val freeBytes: Long
+    /** Chats will be split on the phone. */
+    val splitting: Boolean get() = splitOn && local == LocalState.Ready
+
     fun balanceFor(m: String): ModelBalance? = balances.firstOrNull { it.model == m }
     fun maxOutputFor(m: String): UInt
     fun defaultCap(m: String): UInt
@@ -36,4 +52,12 @@ interface WalletUi {
     fun ask(system: String, prompt: String, maxTokens: UInt?, done: () -> Unit)
     fun sendUnits(model: String, direction: Direction, amount: ULong, done: (String) -> Unit)
     fun receiveUnits(token: String, done: () -> Unit)
+
+    /** Answer the first-run question. Yes starts the download. */
+    fun finishSetup(useLocal: Boolean, wifiOnly: Boolean)
+    fun downloadModel(wifiOnly: Boolean)
+    fun cancelDownload()
+    fun removeModel()
+    fun setSplit(on: Boolean)
+    fun setTrust(on: Boolean)
 }
